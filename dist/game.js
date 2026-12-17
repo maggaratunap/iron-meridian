@@ -107,7 +107,9 @@ for(let i=-3;i<=3;i++){for(let k=-19;k<=19;k++){box(i*64,.01,k*10,.22,.02,4,'dac
 for(let ring=0;ring<2;ring++){let prev=[],N=96;for(let i=0;i<N;i++){let a=i*tau/N,r=340+ring*130,h=34+ring*32+25*Math.sin(5*a)+16*Math.sin(13*a)+rand()*19;prev.push([[Math.cos(a)*(r-55),-1,Math.sin(a)*(r-55)],[Math.cos(a)*r,h,Math.sin(a)*r]])}for(let i=0;i<N;i++){let [a,b]=prev[i],[c,d]=prev[(i+1)%N];quad(a,b,d,c,ring?'a69fa2':'82928b')}}
 const city=upload(gl.STATIC_DRAW);for(let i=0;i<25;i++)cars.push({road:(i%7-3)*64,pos:rand()*380-190,axis:i%2,dir:i%4<2?1:-1});
 for(let i=0;i<64;i++)for(let j=0;j<12;j++){let v=(i,j)=>[Math.cos(j*pi/12-pi/2)*Math.cos(i*tau/64),Math.sin(j*pi/12-pi/2),Math.cos(j*pi/12-pi/2)*Math.sin(i*tau/64)],a=v(i,j),b=v(i+1,j),c=v(i+1,j+1),d=v(i,j+1);for(let q of [a,b,c,a,c,d])mesh.push(...mul(q,650),...q,1,1,1,4)}const sky=upload(gl.STATIC_DRAW);
-const homes={left:[-.245,-.25,-.38],right:[.245,-.25,-.38]},sides=['left','right'];
+// Relative to the seated eye position, in metres. Grabs and rendering share these centres.
+const homes = {left: [-.20, -.20, -.29], right: [.20, -.20, -.29]};
+const sides = ['left', 'right'];
 // Each section describes a chamfered armor cross-section from bottom to top.
 // Shifting the centres makes the plates sweep around the frame.
 function armor(tint, rows, bevel=.19, material=1) {
@@ -150,7 +152,7 @@ for(let s of [-1,1]){
   plate(s*.53,-.58,-.13,.15,.16,.86,graphite);
   plate(s*.385,-.49,-.37,.28,.095,.32,gunmetal);
   for(let j=0;j<6;j++)box(s*.46,-.39,-.46+j*.034,.06,.012,.017,j<2?safety:'537286',1);
-  let root=[s*.29,-.4,-.38],orb=homes[s<0?'left':'right'];
+  let root=[s*.27,-.40,-.32],orb=homes[s<0?'left':'right'];
   rod(root,mix(root,orb,.79),.028,graphite,1,.014);
   collar(root,orb,.23,.044,.036,gunmetal);
   collar(root,orb,.58,.017,.021,piston);
@@ -221,12 +223,28 @@ function melee(side,a,b){if(meleeCD[side]>0)return;for(let e of enemies){if(e.hp
 function jointData(frame,src,m){let j={};for(let [name,space] of src.hand){let q=frame.getJointPose(space,ref);if(!q)return null;let v=q.transform.position;j[name]=point(m,[v.x,v.y,v.z]);}return j}
 const tip=f=>f==='thumb'?'thumb-tip':f+'-finger-tip',base=f=>f+'-finger-phalanx-proximal',mid=f=>f+'-finger-phalanx-intermediate';
 function straight(j,f){return dot(unit(sub(j[mid(f)],j[base(f)])),unit(sub(j[tip(f)],j[mid(f)])))}
-function palmAngle(j){let v=sub(j[base('index')],j[base('pinky')]);return Math.atan2(v[1],Math.abs(v[0])+.001)}
+// Project across the knuckles in the pilot's view. Keep X signed so a
+// counterclockwise twist always banks left, even with the palm on edge.
+function palmAngle(joints) {
+  const [x, y] = sub(joints[base('index')], joints[base('pinky')]);
+  return Math.hypot(x, y) < .018 ? null : Math.atan2(y, x);
+}
+function orbTilt(hand, joints) {
+  if (!hand.held) return 0;
+  const angle = palmAngle(joints);
+  if (angle === null) return hand.tilt;
+  if (hand.angle === null) hand.angle = angle;
+  const delta = angle - hand.angle;
+  // Crossing the ±180° boundary should produce a small change.
+  const turn = Math.atan2(Math.sin(delta), Math.cos(delta));
+  const deadZone = 3 * pi / 180;
+  return Math.sign(turn) * clamp(Math.abs(turn) - deadZone, 0, .8);
+}
 function readHands(frame,dt){if(!seat)return;let seen=new Set(),m=inv(seat);for(let src of session.inputSources){let s=src.handedness;if(!src.hand||!hands[s])continue;let j=jointData(frame,src,m);if(!j)continue;seen.add(s);let h=hands[s],pin=mix(j['thumb-tip'],j[tip('index')],.5),gap=len(sub(j['thumb-tip'],j[tip('index')])),orb=homes[s];h.j=j;let palm=len(sub(j.wrist,j[base('middle')]))||.09;
 if(gap>palm*.48)h.resetPinch=false;
 if(!h.held&&!h.resetPinch&&gap<palm*.32&&len(sub(pin,orb))<.095){h.held=true;h.origin=pin;h.angle=palmAngle(j);h.gun=0;h.prevArm=null;active=true;beep(s==='left'?320:410,510,.065,0,.025)}
 if(h.held&&gap>palm*.49){h.held=false;h.prevArm=null;h.resetPinch=true}
-h.disp=h.held?sub(pin,h.origin):[0,0,0];h.tilt=h.held?clamp(palmAngle(j)-h.angle,-.8,.8):0;
+h.disp=h.held?sub(pin,h.origin):[0,0,0];h.tilt=orbTilt(h,j);
 let fingerGun=s==='right'&&!h.held&&straight(j,'index')>.82&&['middle','ring','pinky'].every(f=>straight(j,f)<.52)&&len(sub(j['thumb-tip'],j[base('index')]))>palm*.55;
 h.gun=fingerGun?h.gun+dt:0;if(h.gun>.13){active=true;let d=unit(sub(j[tip('index')],j[base('index')]));shoot(world(add(j[tip('index')],mul(d,.07))),point(basis(),d,0))}
 }
