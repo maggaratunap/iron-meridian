@@ -1174,7 +1174,7 @@ let o=target(e),aim=sub(eyePos(),o),d=len(aim),dir=unit(aim);e.cd-=dt;if(e.cd>0)
 missiles=missiles.filter(m=>{let aim=sub(eyePos(),m.pos);if((m.guide-=dt)>0)m.dir=unit(mix(m.dir,unit(aim),1-Math.exp(-1.2*dt)));let step=dt*23;if(cover(m.pos,m.dir,step)<step)return false;m.pos=add(m.pos,mul(m.dir,step));if(len(sub(eyePos(),m.pos))<2.3){p.hp=Math.max(0,p.hp-12);tell('HULL IMPACT');if(!p.hp)mode='lose';return false}return (m.life-=dt)>0});
 let warning=missiles.length?'MISSILE INBOUND':locking?'ENEMY LOCK':'';if(warning!==threat)alertClock=0;threat=warning;alertClock-=dt;if(threat&&alertClock<=0){if(missiles.length){beep(1140,930,.075);beep(720,710,.07,.10);alertClock=.34}else{beep(485,665,.18);alertClock=.82}}}
 function dynamicBatch(b){gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(mesh),gl.DYNAMIC_DRAW);let n=mesh.length/10;mesh=[];return [b,n]}
-const dyn=gl.createBuffer(),cab=gl.createBuffer();
+const dyn=gl.createBuffer(),armBuffer=gl.createBuffer(),cab=gl.createBuffer();
 function buildChassis(air){
   const paint=air?'455964':'904431', highlight=air?'788d94':'ba7647';
   const light=air?'99d1df':'ff8c32';
@@ -1361,7 +1361,7 @@ function gauntlet(s,rest=false){
 // joints and free arms need new geometry for each stereo frame.
 const restingArms = {};
 function cockpit() {
-  const batches = [];
+  const arms = [];
   for (const side of sides) {
     if (!restingArms[side]) {
       gauntlet(side,true);
@@ -1372,7 +1372,13 @@ function cockpit() {
     const hand = hands[side];
     const punching = side === 'left' && flatPunch > 0;
     if (punching || (hand.j && !hand.held)) gauntlet(side);
-    else batches.push(restingArms[side]);
+    else arms.push(restingArms[side]);
+  }
+  // Mechanical arms live outside the glass. Pilot gloves and the aiming
+  // guide need their own batch to participate in cockpit depth testing.
+  if (mesh.length) arms.push(dynamicBatch(armBuffer));
+  for (const side of sides) {
+    const hand = hands[side];
     if (!hand.j) continue;
     const j = hand.j;
     const tint = hand.held ? 'e9be72' : 'c7c4d6';
@@ -1395,8 +1401,7 @@ function cockpit() {
       rod(start,add(start,mul(d,1.7)),.0017,'aeffda',3,.001,4);
     }
   }
-  if (mesh.length) batches.push(dynamicBatch(cab));
-  return batches;
+  return {arms, gloves:mesh.length ? dynamicBatch(cab) : null};
 }
 // The readout is rendered on a physical panel so both eyes see it at the correct depth.
 const display=document.createElement('canvas');display.width=1024;display.height=512;const ink=display.getContext('2d'),tex=gl.createTexture(),tp=gl.createProgram();
@@ -1566,37 +1571,52 @@ function instrument(){
   gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,display);
 }
 function panelDraw(m){att.forEach(a=>gl.disableVertexAttribArray(a));gl.useProgram(tp);gl.bindTexture(gl.TEXTURE_2D,tex);gl.uniformMatrix4fv(tm,false,m);gl.bindBuffer(gl.ARRAY_BUFFER,screenBuf);for(let [i,n,k] of [[pa,3,0],[ua,2,12]]){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,n,gl.FLOAT,false,20,k)}gl.drawArrays(gl.TRIANGLES,0,glass.length/5);gl.disableVertexAttribArray(pa);gl.disableVertexAttribArray(ua);gl.useProgram(program)}
-function render(projection,eyeView,worldBatch,cockpitBatch){const viewProjection=mat(projection,eyeView);
-  const wm=mat(viewProjection,mat(scale(1/9),inv(mat(trans(eyePos()),basis()))));
-  // Head movement is fully tracked in stereo. On flat screens, the user
-  // pitches the aim with the cockpit anchored to the viewport.
+function render(projection,eyeView,worldBatch,{arms,gloves},viewport){
+  const viewProjection=mat(projection,eyeView);
+  const orientation=basis();
+  const origin=eyePos();
+  const wm=mat(viewProjection,mat(scale(1/9),inv(mat(trans(origin),orientation))));
+  // Keep the console anchored to the seat in VR and to the viewport on a flat screen.
   const aspect=projection[5]/projection[0];
   const setback=Math.max(.055,.84/aspect-.63);
   const cm=session?viewProjection:mat(projection,trans([0,-setback*.33,-setback]));
-  gl.useProgram(program);gl.enable(gl.DEPTH_TEST);draw(city,wm,eyePos());
-  drawDistricts(wm,eyePos());
+  const localEye=session?point(inv(eyeView),[0,0,0]):[0,0,0];
+  gl.useProgram(program);
+  gl.enable(gl.DEPTH_TEST);
+  draw(city,wm,origin);
+  drawDistricts(wm,origin);
   gl.uniform1f(passLoc,3);
   drawRobots(wm);
-
   gl.uniform1f(passLoc,0);
-  draw(worldBatch,wm,eyePos());
-  gl.uniform1f(passLoc,2);
-  const orientation=basis();
+  draw(worldBatch,wm,origin);
   gl.uniformMatrix3fv(seatLight,false,[...orientation.slice(0,3),...orientation.slice(4,7),...orientation.slice(8,11)]);
-  const localEye=session?point(inv(eyeView),[0,0,0]):[0,0,0];
+  gl.uniform1f(passLoc,2);
+  for (const arm of arms) draw(arm,cm,localEye);
+  gl.uniform1f(passLoc,0);
+  gl.depthMask(false);
+  draw(sky,mat(wm,trans(origin)),[0,0,0]);
+  gl.depthMask(true);
+
+  // Preserve the finished exterior color, then give the cabin its own depth.
+  // A viewport alone does not restrict clear() on the shared stereo framebuffer.
+  if (viewport) {
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(viewport.x,viewport.y,viewport.width,viewport.height);
+  }
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  if (viewport) gl.disable(gl.SCISSOR_TEST);
+
+  gl.uniform1f(passLoc,2);
   draw(shell,cm,localEye);
   drawOrbs(cm,localEye);
-  for (const batch of cockpitBatch) draw(batch,cm,localEye);
+  if (gloves) draw(gloves,cm,localEye);
   gl.uniform1f(passLoc,0);
   panelDraw(cm);
-  gl.depthMask(false);
-  draw(sky,mat(wm,trans(eyePos())),[0,0,0]);
-  gl.depthMask(true);
 }
 function perspective(aspect){let f=1.48;return [f/aspect,0,0,0,0,f,0,0,0,0,-1.0002,-1,0,0,-.026,0]}
 function flatFrame(now){requestAnimationFrame(flatFrame);if(session)return;document.body.classList.toggle("looking",Math.abs(p.pitch)>.05);let dt=clamp((now-last)/1000,.001,.045);last=now;tick(dt);let d=Math.min(devicePixelRatio||1,1.4),w=Math.max(1,Math.round(canvas.clientWidth*d)),h=Math.max(1,Math.round(canvas.clientHeight*d));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,w,h);gl.clear(gl.DEPTH_BUFFER_BIT);instrument();render(perspective(w/h),rot(-p.pitch,'x'),movingWorld(),cockpit())}
 let restarting=false;function xrFrame(now,frame){let s=frame.session;if(s!==session)return;s.requestAnimationFrame(xrFrame);let dt=clamp((now-last)/1000,.001,.04);last=now;let pose=frame.getViewerPose(ref);if(!pose||s.visibilityState!=='visible'){release();stabilizeSeat();return}if(!calibrated){let m=pose.transform.matrix;seat=mat(trans([m[12],m[13],m[14]]),rot(Math.atan2(m[8],m[10]),'y'));calibrated=true}
-readHands(frame,dt);if(mode!=='play'&&hands.left.held&&hands.right.held&&!restarting){reset();restarting=true}else if(!hands.left.held&&!hands.right.held)restarting=false;tick(dt);gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);gl.clear(gl.DEPTH_BUFFER_BIT);instrument();let worldBatch=movingWorld(),cockpitBatch=cockpit();for(let v of pose.views){let r=layer.getViewport(v);gl.viewport(r.x,r.y,r.width,r.height);render(v.projectionMatrix,mat(v.transform.inverse.matrix,seat),worldBatch,cockpitBatch)}}
+readHands(frame,dt);if(mode!=='play'&&hands.left.held&&hands.right.held&&!restarting){reset();restarting=true}else if(!hands.left.held&&!hands.right.held)restarting=false;tick(dt);gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);gl.clear(gl.DEPTH_BUFFER_BIT);instrument();let worldBatch=movingWorld(),cockpitBatch=cockpit();for(let v of pose.views){let r=layer.getViewport(v);gl.viewport(r.x,r.y,r.width,r.height);render(v.projectionMatrix,mat(v.transform.inverse.matrix,seat),worldBatch,cockpitBatch,r)}}
 async function enter(){wake();if(session)return;$('enter').disabled=true;let s;try{if(!navigator.xr||!await navigator.xr.isSessionSupported('immersive-vr'))throw Error('Open this link directly in Meta Quest Browser on your headset to enter immersive VR.');s=await navigator.xr.requestSession('immersive-vr',{requiredFeatures:['hand-tracking'],optionalFeatures:['local-floor']});await gl.makeXRCompatible();layer=new XRWebGLLayer(s,gl,{alpha:false,framebufferScaleFactor:.86});s.updateRenderState({baseLayer:layer,depthNear:.025,depthFar:130});ref=await s.requestReferenceSpace('local');ref.onreset=()=>{calibrated=false;release();stabilizeSeat()};session=s;stabilizeSeat();seat=null;calibrated=false;paused=false;release();$('panel').hidden=true;last=performance.now();s.addEventListener('end',()=>{session=null;ref=seat=layer=null;release();paused=true;explain('VR session ended. Return to the cockpit or enter VR again.');last=performance.now()},{once:true});s.requestAnimationFrame(xrFrame)}catch(e){if(s&&s!==session)await s.end().catch(()=>{});explain(e.name==='NotSupportedError'?'Hand tracking is required. Enable it in Quest settings, put the controllers down, and try again.':e.message)}finally{$('enter').disabled=false}}
 $('enter').onclick=enter;$('help').onclick=()=>{paused=true;release();explain('')};$('close').onclick=()=>{paused=false;$('panel').hidden=true;wake();if(mode!=='play')reset()};
 function key(k,on){if(session||paused)return;if(on){active=true;wake();if(!keys[k]){if(k==='KeyH')flatHover=!flatHover;if(k==='Space'&&!flatHover&&p.pos[1]<=ground()+.12)p.vel[1]=19;if(k==='KeyQ'||k==='KeyR'){p.airRoll=flatHover||p.pos[1]>ground()+.8;rollTimer=.68;rollSide=k==='KeyQ'?1:-1}if(k==='KeyE'&&flatPunch<=0){flatPunch=.6;melee('left',world([-.22,-.1,-.3]),world([-.15,-.12,-1.6]))}if(k==='Enter'&&mode!=='play')reset()}}keys[k]=on}
