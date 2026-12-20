@@ -129,6 +129,7 @@ void main(){
   }
   // RGBA is premultiplied. Sparks and the flash add light, while the
   // cooling outer plumes obscure the scene and rise through the debris.
+  if(t==15.){gl_FragColor=vec4(c,localPos.z);return;}
   if(t>=11.){
     vec2 uv=localPos.xy;
     float life=localPos.z;
@@ -1123,6 +1124,7 @@ function drawOrbs(cm,localEye){
 let audio,fxBus;
 const clips={};
 function makeSounds(ctx){
+  makeMissileAlarm(ctx);
   const rate=24000;
   function sample(name,seconds,peak,build,echo=.08){
     const buffer=ctx.createBuffer(1,Math.ceil(seconds*rate),rate);
@@ -1195,6 +1197,64 @@ function makeSounds(ctx){
     body(.003,.13,.19,76,124,.1);
   });
 }
+// Paired, band-limited warning bursts from a small panel transducer.
+// Every launch has the same timbre. Only threat direction and urgency change.
+function makeMissileAlarm(ctx){
+  const rate=24000;
+  const clip=ctx.createBuffer(1,Math.round(rate*.24),rate);
+  const samples=clip.getChannelData(0);
+  for(const start of [0,.104]){
+    const length=start===0 ? .078 : .105;
+    let phase=0,low=0,band=0;
+    for(let i=0;i<length*rate;i++){
+      const t=i/rate;
+      const envelope=Math.min(1,t/.004,(length-t)/.012);
+      const freq=985+345*Math.exp(-t/.029)+28*Math.sin(tau*32*t);
+      phase+=tau*freq/rate;
+      const pulse=Math.tanh(2.2*Math.sin(phase)+.34*Math.sin(phase*2.04));
+      low+=.58*(pulse-low);band+=.105*(low-band);
+      const grit=(Math.random()-.5)*.15*Math.exp(-t/.012);
+      samples[Math.round(start*rate)+i]=(.114*(low-band)+.042*Math.sin(phase*.51)+grit)*envelope;
+    }
+  }
+  for(let i=514;i<samples.length;i++)samples[i]+=.113*samples[i-514];
+  clips.missile=clip;
+}
+function inboundAlert(missile){
+  if(!audio||audio.state!=='running'||!clips.missile)return;
+  const source=audio.createBufferSource();
+  source.buffer=clips.missile;
+  if(audio.createStereoPanner){
+    const pan=audio.createStereoPanner();
+    const direction=unit(sub(missile.pos,eyePos()));
+    pan.pan.value=.54*dot(direction,point(basis(),headRight,0));
+    source.connect(pan);pan.connect(audio.destination);
+  }else source.connect(audio.destination);
+  source.start();
+}
+function updateWarning(locking,dt){
+  const warning=missiles.length?'MISSILE INBOUND':locking?'ENEMY LOCK':'';
+  if(warning!==threat)alertClock=0;
+  threat=warning;
+  alertClock-=dt;
+  if(!threat)return;
+  if(!missiles.length){
+    if(alertClock<=0){beep(485,665,.18);alertClock=.82}
+    return;
+  }
+  let priority,soonest=Infinity;
+  for(const m of missiles){
+    const delta=sub(eyePos(),m.pos),range=len(delta);
+    const closing=dot(sub(mul(m.dir,23),p.vel),unit(delta));
+    const eta=Math.max(0,range-2.3)/Math.max(1,closing);
+    if(eta<soonest){priority=m;soonest=eta}
+  }
+  // Accelerate as a missile approaches. Keep successive bursts separate.
+  const period=.25+.30*clamp((soonest-.38)/2.75,0,1);
+  if(alertClock<=0){inboundAlert(priority);alertClock=period}
+  else alertClock=Math.min(alertClock,period);
+}
+
 function wake(){
   try{
     if(!audio){
@@ -1389,13 +1449,19 @@ h.gun=fingerGun?h.gun+dt:0;
 if(h.gun>.13)active=true;
 }
 for(let s of sides)if(!seen.has(s)){hands[s]=freshHand();hands[s].resetPinch=true}}
+// Shoulder pivots sit on the torso, just behind the head camera.
+// Both the visible fist and the melee sweep use this lowered wrist pose.
+const restingWrist=k=>[k*.72,-.81,-.74];
 function armEnd(s) {
   const h=hands[s], k=s==='left'?-1:1;
-  if(!session || !h.j || h.held) {
+  if(session&&(!h.j||h.held))return restingWrist(k);
+  if(!session) {
     const punch=s==='left'?flatPunch:0;
     return [k*(.69-.72*punch),-.67+.87*punch,-.82-punch];
   }
-  return add([k*.51,-.30,-.73],mul(sub(h.j[base('middle')],[k*.24,-.20,-.34]),1.8));
+  const wrist=add([k*.47,-.47,-.73],mul(sub(h.j[base('middle')],[k*.24,-.20,-.34]),1.8));
+  wrist[1]=Math.max(-.98,wrist[1]);
+  return wrist;
 }
 function handMelee(dt){for(let s of sides){let h=hands[s];if(!h.j||h.held){h.prevArm=null;continue}let end=armWorld(armEnd(s)),closed=['index','middle','ring'].every(f=>straight(h.j,f)<.55);if(h.prevArm&&closed&&len(sub(end,h.prevArm))<3&&len(sub(end,h.prevArm))/dt>5){
   if(t>=(h.nextServo||0)){sound('servo',null,.85,s==='left'?-.42:.42);h.nextServo=t+.38}
@@ -1504,7 +1570,8 @@ missiles=missiles.filter(m=>{
   return (m.life-=dt)>0;
 });
 if(mode==='lose'){threat='';missiles=[];return}
-let warning=missiles.length?'MISSILE INBOUND':locking?'ENEMY LOCK':'';if(warning!==threat)alertClock=0;threat=warning;alertClock-=dt;if(threat&&alertClock<=0){if(missiles.length){beep(1140,930,.075);beep(720,710,.07,.10);alertClock=.34}else{beep(485,665,.18);alertClock=.82}}}
+updateWarning(locking,dt);
+}
 function dynamicBatch(b){gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(mesh),gl.DYNAMIC_DRAW);let n=mesh.length/10;mesh=[];return [b,n]}
 const dyn=gl.createBuffer(),armBuffer=gl.createBuffer(),cab=gl.createBuffer();
 function buildChassis(air){
@@ -1726,7 +1793,36 @@ function drawBursts(matrix,from){
   gl.disable(gl.BLEND);
 }
 
+// Small hollow cues for other visible contacts. Keep the green brackets
+// exclusive to the selected one. The triangles share world depth and scale.
+const cueBuffer=gl.createBuffer();
+let contactBatch=null;
+function prepareContacts(){
+  contactBatch=null;
+  if(mode!=='play')return;
+  const eye=eyePos(), up=point(basis(),[0,1,0],0);
+  for(const enemy of enemies){
+    if(enemy.hp<=0||enemy===beamLock)continue;
+    const pos=target(enemy), ray=sub(pos,eye),distance=len(ray);
+    if(distance<6||distance>160||!clearPath(eye,pos))continue;
+    const normal=unit(ray),right=unit(cross(normal,up)),vertical=cross(right,normal);
+    const width=Math.max(1.05,distance*.016);
+    const center=add(pos,mul(vertical,5.42+width*.9));
+    const at=(x,y)=>add(center,add(mul(right,x*width),mul(vertical,y*width)));
+    for(const side of [-1,1]){
+      const a=at(side*.82,.55),b=at(0,-.63);
+      for(const [tint,weight,alpha] of [['203438',.004,.53],['ffefcc',.0022,.85]]){
+        const line=(u,v)=>markLine(u,v,distance*weight,tint,alpha,eye);
+        line(a,b);
+        line(a,at(side*.24,.55));
+      }
+    }
+  }
+  if(mesh.length)contactBatch=dynamicBatch(cueBuffer);
+}
+
 function movingWorld(){
+  prepareContacts();
   buildBursts();
   if(beamLock)aimBrackets(beamLock);
   for(const e of enemies){
@@ -1750,7 +1846,10 @@ for(let m of missiles){
 return dynamicBatch(dyn)}
 function gauntlet(s,rest=false){
   const k=s==='left'?-1:1,h=hands[s],free=!rest&&h.j&&!h.held;
-  const root=[k*.79,-.67,-.52],b=rest?[k*.69,-.67,-.82]:armEnd(s),elbow=add(mix(root,b,.32),[k*.08,-.019,.026]);
+  const root=session?[k*.40,-.36,.075]:[k*.79,-.67,-.52];
+  const b=rest?restingWrist(k):armEnd(s);
+  const elbow=session?add(mix(root,b,.48),[k*.117,-.156,.055])
+                     :add(mix(root,b,.32),[k*.08,-.019,.026]);
   rod(root,elbow,.106,graphite,1,.086,8);
   rod(elbow,b,.093,gunmetal,1,.065,10);
   collar(elbow,b,.22,.083,.106,'607685');
@@ -2050,6 +2149,115 @@ if(typeof window!=='undefined'){
   window.addEventListener('resize',fitPod);
   fitPod();
 }
+// The panoramic glass is a shell around the seat. Draw the linework once
+// per eye from shared geometry, behind the console and the pilot's hands.
+const degree=pi/180,glassRadius=5.6;
+function domePoint(az,el){
+  const a=az*degree,b=el*degree,c=glassRadius*Math.cos(b);
+  return [c*Math.sin(a),glassRadius*Math.sin(b),-c*Math.cos(a)];
+}
+function markLine(a,b,width,tint,alpha,origin=[0,0,0]){
+  const side=mul(unit(cross(sub(b,a),sub(a,origin))),width*.5);
+  const corners=[sub(a,side),add(a,side),add(b,side),sub(b,side)];
+  for(const k of [0,1,2,0,2,3])mesh.push(...corners[k],0,0,alpha,...color(tint),15);
+}
+const guideInk='ebf7ed';
+function etch(a,b,w=.112,opacity=.54,tint=guideInk){
+  markLine(domePoint(...a),domePoint(...b),glassRadius*w*degree,tint,opacity);
+}
+function digits(value,cx,cy,h,alpha){
+  const segments=[[0,1,1,1],[1,1,1,.5],[1,.5,1,0],[0,0,1,0],[0,0,0,.5],[0,.5,0,1],[0,.5,1,.5]];
+  const masks=[63,6,91,79,102,109,125,7,127,111];
+  const text=String(value);
+  for(let i=0;i<text.length;i++){
+    const x=cx+(i-(text.length-1)*.5)*h*.8-h*.26;
+    const y=cy-h*.5;
+    const code=text[i]==='-'?64:masks[Number(text[i])];
+    segments.forEach(([a,b,c,d],k)=>{
+      if(code&(1<<k))etch([x+a*h*.52,y+b*h],[x+c*h*.52,y+d*h],.139,alpha);
+    });
+  }
+}
+function buildGlass(){
+  // Three unique edges per flat-topped cell. 24 columns close at the rear.
+  const r=10, step=Math.sqrt(3)*r;
+  for(let col=-12;col<12;col++)for(let row=-5;row<=4;row++){
+    const az=col*r*1.5,el=(row+(col&1)*.5)*step;
+    for(let edge=0;edge<3;edge++){
+      const vertex=i=>[az+r*Math.cos(i*pi/3),el+r*Math.sin(i*pi/3)];
+      const a=vertex(edge),b=vertex(edge+1);
+      const alpha=.196*clamp((76-Math.abs((a[1]+b[1])*.5))/26,0,1);
+      if(alpha===0)continue;
+      const tint='122734';
+      for(let n=0;n<3;n++){
+        const q=i=>[a[0]+(b[0]-a[0])*i/3,a[1]+(b[1]-a[1])*i/3];
+        etch(q(n),q(n+1),.152,alpha,tint);
+      }
+    }
+  }
+  return upload(gl.STATIC_DRAW);
+}
+function buildCompass(){
+  // Absolute headings circle the seat. The tape rotates beneath the fixed index.
+  for(let d=0;d<360;d+=2){
+    const major=d%10===0;
+    const el=14;
+    etch([d,el],[d,el+(major ? .84:.35)],major ? .14:.10,major ? .69:.46);
+    if(d%20===0)digits(String(d).padStart(3,'0'),d,el+1.92,1.39,.78);
+  }
+  return upload(gl.STATIC_DRAW);
+}
+function buildSight(){
+  // The graduated arc subtends a constant angle around the firing axis.
+  const radial=(deg,r)=>{
+    const t=deg*degree,s=Math.tan(r*degree);
+    return mul(unit([s*Math.sin(t),s*Math.cos(t),-1]),glassRadius);
+  };
+  for(let a=-112;a<=112;a+=2){
+    const major=a%10===0;
+    const end=major?26.48:26.11;
+    markLine(radial(a,major?25.55:25.82),radial(a,end),glassRadius*degree*(major ? .155:.245),guideInk,major ? .75:.66);
+  }
+  etch([0,29.1],[0,33],.10,.24);
+  for(const sign of [-1,1]){
+    etch([0,12.72],[sign*.48,13.45],.145,.86);
+    etch([sign*1.5,0],[sign*2.33,0],.109,.54);
+    for(let a=30;a<=90;a+=30){
+      const d=a*sign;
+      for(const k of [-1,1])markLine(radial(d+k*1.28,27.4),radial(d,26.72),.013,guideInk,.68);
+    }
+  }
+  return upload(gl.STATIC_DRAW);
+}
+function buildElevation(width){
+  // Elevation ticks every five degrees. Long marks are ten degrees apart.
+  for(const sign of [-1,1])for(let h=-40;h<=40;h+=5){
+    const major=h%10===0;
+    const a=sign*width;
+    etch([a,h],[a+sign*(h===0?3.1:major?1.95:.85),h],major ? .136:.10,major ? .69:.42);
+    if(major){
+      etch([a,h],[a,h+(h<0 ? .48:-.48)],.11,.61);
+      digits(String(h),sign*(width-1.88),h,1.25,.74);
+    }
+  }
+  for(const sign of [-1,1])etch([sign*4,0],[sign*7,0],.096,.44);
+  return upload(gl.STATIC_DRAW);
+}
+const honeycomb=buildGlass(),compassTape=buildCompass(),sightMarks=buildSight(),pitchMarks=buildElevation(21),narrowMarks=buildElevation(13);
+function drawCanopy(projection,eyeView){
+  const view=session?mat(projection,eyeView):projection;
+  const level=mat(session?view:mat(projection,eyeView),rot(-p.bank,'z'));
+  gl.disable(gl.DEPTH_TEST);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+  draw(honeycomb,view,[0,0,0]);
+  draw(compassTape,mat(view,rot(-p.yaw,'y')),[0,0,0]);
+  draw(sightMarks,view,[0,0,0]);
+  draw(!session&&projection[5]/projection[0]<.75?narrowMarks:pitchMarks,level,[0,0,0]);
+  gl.disable(gl.BLEND);
+  gl.enable(gl.DEPTH_TEST);
+}
+
 function render(projection,eyeView,worldBatch,{arms,gloves},viewport){
   const viewProjection=mat(projection,eyeView);
   const orientation=basis();
@@ -2083,7 +2291,14 @@ function render(projection,eyeView,worldBatch,{arms,gloves},viewport){
   gl.uniform1f(passLoc,0);
   gl.depthMask(false);
   draw(sky,mat(wm,trans(origin)),[0,0,0]);
+  if(contactBatch){
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+    draw(contactBatch,wm,origin);
+    gl.disable(gl.BLEND);
+  }
   drawBursts(wm,origin);
+  drawCanopy(projection,eyeView);
   gl.depthMask(true);
 
   // Preserve the finished exterior color, then give the cabin its own depth.
