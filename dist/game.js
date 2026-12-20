@@ -127,6 +127,39 @@ void main(){
     gl_FragColor=vec4(floor(h*255.)/255.,fract(h*255.),0.,1.);
     return;
   }
+  // RGBA is premultiplied. Sparks and the flash add light, while the
+  // cooling outer plumes obscure the scene and rise through the debris.
+  if(t>=11.){
+    vec2 uv=localPos.xy;
+    float life=localPos.z;
+    float r2=dot(uv,uv);
+    if(r2>1.)discard;
+    if(t==13.){
+      float glow=(1.-smoothstep(0.,1.,r2))*(1.-life);
+      vec3 hot=mix(vec3(1.,.22,.025),vec3(1.,.94,.55),glow);
+      gl_FragColor=vec4(hot*glow*1.6,0.);
+    }else if(t==14.){
+      gl_FragColor=vec4(vec3(1.,.62,.19)*exp(-4.7*r2)*(1.-life)*.84,0.);
+    }else{
+      vec2 p=uv*.39+vec2(c.x,life*.23);
+      float noise=texture2D(grain,p).g*.69+texture2D(grain,p*2.94).g*.31;
+      float field=1.-r2+(noise-.5)*1.35;
+      float edge=smoothstep(.06,.66,field)*(1.-smoothstep(.67,1.,r2));
+      if(t==11.){
+        float alpha=edge*smoothstep(0.,.17,life)*(1.-smoothstep(.3,1.,life))*.79;
+        vec3 soot=mix(vec3(.08,.075,.082),vec3(.43,.42,.42),clamp(noise+life*.5-.31,0.,1.));
+        soot+=vec3(.33,.092,.012)*(1.-smoothstep(.0,.22,life));
+        gl_FragColor=vec4(soot*alpha,alpha);
+      }else{
+        float heat=clamp(field+.32-life*1.12,0.,1.);
+        vec3 fire=mix(vec3(.46,.055,.012),vec3(1.,.38,.035),smoothstep(0.,.61,heat));
+        fire=mix(fire,vec3(1.22,1.08,.72),smoothstep(.61,1.,heat));
+        float alpha=edge*(1.-smoothstep(.36,1.,life));
+        gl_FragColor=vec4(fire*alpha,alpha*.79);
+      }
+    }
+    return;
+  }
   if(t==4.){gl_FragColor=vec4(atmosphere(normalize(n)),1.);return;}
   vec3 V=normalize(mat3(model)*(eye-w));
   vec3 N=normalize(n);
@@ -1085,20 +1118,171 @@ function drawOrbs(cm,localEye){
     draw(spheres[hand.held?2:index],mat(cm,model),point(inv(model),localEye));
   }
 }
-let audio;function wake(){try{audio||=new AudioContext();audio.resume().catch(()=>{})}catch{}}
+// Render short non-musical Foley buffers once, outside the XR frame loop.
+// Shape filtered noise, chassis resonances, pressure transients and echoes.
+let audio,fxBus;
+const clips={};
+function makeSounds(ctx){
+  const rate=24000;
+  function sample(name,seconds,peak,build,echo=.08){
+    const buffer=ctx.createBuffer(1,Math.ceil(seconds*rate),rate);
+    const data=buffer.getChannelData(0);
+    function layer(start,length,fn){
+      const offset=Math.floor(start*rate), n=Math.min(data.length-offset,Math.ceil(length*rate));
+      for(let i=0;i<n;i++){
+        const t=i/rate;
+        data[offset+i]+=fn(t)*Math.min(1,i/24,(n-i)/120);
+      }
+    }
+    function noise(at,decay,gain,lo,hi){
+      let high=0,low=0;
+      const h=1-Math.exp(-tau*hi/rate),l=1-Math.exp(-tau*lo/rate);
+      layer(at,decay*6,t=>{
+        const v=2*Math.random()-1;
+        high+=h*(v-high);low+=l*(v-low);
+        return (high-low)*gain*Math.exp(-t/decay);
+      });
+    }
+    function body(at,decay,gain,start,end=start,fall=.03){
+      layer(at,decay*6,t=>gain*Math.exp(-t/decay)*
+        Math.sin(tau*(end*t+(start-end)*fall*(1-Math.exp(-t/fall)))));
+    }
+    function steel(at,gain){
+      noise(at,.025,gain*1.3,760,9900);
+      for(const [f,d,g] of [[183,.09,.26],[361,.045,.19],[697,.14,.09],[1496,.077,.06],[2859,.041,.05]])
+        body(at,d,gain*g,f);
+    }
+    build(noise,body,steel);
+    let max=.001;
+    for(let i=0;i<data.length;i++){
+      if(i>1640)data[i]+=echo*(data[i-1640]+.65*(i>2631?data[i-2631]:0));
+      data[i]=Math.tanh(data[i])*Math.min(1,(data.length-i)/700);
+      max=Math.max(max,Math.abs(data[i]));
+    }
+    for(let i=0;i<data.length;i++)data[i]*=peak/max;
+    if(name==='jet'){
+      for(let i=0;i<rate*.045;i++)data[i]*=i/(rate*.045);
+    }
+    clips[name]=buffer;
+  }
+  sample('beam',.69,.36,(noise,body,steel)=>{
+    steel(0,.4);noise(.006,.059,.98,2400,10800);
+    body(.007,.056,.51,2870,162,.022);body(.01,.11,.57,188,53,.036);
+    noise(.025,.13,1.4,160,1300);noise(.13,.065,.31,1400,5600);
+  },.19);
+  sample('strike',.8,.52,(noise,body,steel)=>{
+    steel(0,1.35);noise(0,.105,2.7,80,850);body(.003,.095,.59,230,62);
+    for(let i=0;i<8;i++)steel(.045+Math.random()*.28,.18*(1-i/10));
+  },.12);
+  sample('blast',2.45,.56,(noise,body,steel)=>{
+    noise(0,.045,1.85,300,10000);body(.003,.19,.91,146,37,.04);
+    noise(.008,.31,4.7,54,880);noise(.034,.44,7.4,24,138);
+    for(let i=0;i<9;i++){
+      const at=.08+Math.random()*.65;
+      noise(at,.07,1.5-at,130,2700);steel(at,.28);
+    }
+    noise(.24,.41,1.4,100,480);
+  },.24);
+  sample('servo',.48,.2,(noise,body,steel)=>{
+    noise(0,.094,.75,700,6300);body(0,.067,.16,210,640,.046);steel(.142,.67);
+  });
+  sample('stride',.59,.31,(noise,body,steel)=>{
+    noise(0,.084,2.7,50,485);body(.004,.094,.65,111,43);
+    steel(.027,.46);steel(.081,.17);noise(.11,.071,.29,1200,5800);
+  });
+  sample('jet',.86,.24,(noise,body)=>{
+    noise(0,.26,3.3,32,462);noise(.025,.17,.53,660,3500);
+    body(.003,.13,.19,76,124,.1);
+  });
+}
+function wake(){
+  try{
+    if(!audio){
+      audio=new AudioContext();
+      fxBus=audio.createDynamicsCompressor();
+      fxBus.threshold.value=-12;fxBus.ratio.value=5;
+      fxBus.attack.value=.004;fxBus.release.value=.16;
+      fxBus.connect(audio.destination);
+      makeSounds(audio);
+    }
+    if(audio.state==='suspended')audio.resume().catch(()=>{});
+  }catch{}
+}
+let headRight=[1,0,0],strideDistance=0,stepSide=1,jetTime=0;
+function sound(name,at=null,level=1,pan=0){
+  if(!audio||audio.state!=='running'||!clips[name])return;
+  const source=audio.createBufferSource(),volume=audio.createGain();
+  source.buffer=clips[name];
+  source.playbackRate.value=.93+.14*Math.random();
+  let delay=0;
+  if(at){
+    const v=sub(at,eyePos()),distance=len(v);
+    pan=.83*dot(unit(v),point(basis(),headRight,0));
+    level/=1+distance/85;
+    delay=Math.min(.4,distance/343);
+  }
+  volume.gain.value=level*(threat ? .55 : 1);
+  source.connect(volume);
+  if(audio.createStereoPanner){
+    const balance=audio.createStereoPanner();
+    balance.pan.value=clamp(pan,-1,1);
+    volume.connect(balance);balance.connect(fxBus);
+  }else volume.connect(fxBus);
+  source.start(audio.currentTime+delay);
+}
+function driveSound(dt,before,airborne){
+  const distance=Math.hypot(p.pos[0]-before[0],p.pos[2]-before[2]);
+  const inAir=p.pos[1]>ground()+.12;
+  if(inAir){
+    strideDistance=0;
+    if(!airborne||t>=jetTime){
+      sound('jet',null,airborne ? .32+Math.min(.38,len(p.vel)/36) : 1);
+      jetTime=t+.36;
+    }
+  }else if(airborne){
+    sound('stride',null,1.6);strideDistance=0;
+  }else if(distance>.001){
+    strideDistance+=distance;
+    if(strideDistance>4.9){
+      strideDistance-=4.9;stepSide*=-1;
+      sound('stride',null,.86,stepSide*.22);
+    }
+  }
+}
 function beep(f,end,dur=.12,delay=0,vol=.065){if(!audio||audio.state!=='running')return;let o=audio.createOscillator(),g=audio.createGain(),now=audio.currentTime+delay;o.frequency.setValueAtTime(f,now);o.frequency.exponentialRampToValueAtTime(end,now+dur);g.gain.setValueAtTime(.0001,now);g.gain.exponentialRampToValueAtTime(vol,now+.012);g.gain.exponentialRampToValueAtTime(.0001,now+dur);o.connect(g);g.connect(audio.destination);o.start(now);o.stop(now+dur+.01)}
 let p,enemies,missiles,beams,t,active,mode,fireCD,meleeCD,alertClock,threat,flatHover,rollTimer,rollSide,flatPunch,msg='',msgUntil=0,keys={},stick=[0,0],drag=null,session=null,ref=null,layer=null,seat=null,last=0,calibrated=false,paused=false;
 function freshHand(){return {held:false,turnLatched:false,j:null,disp:[0,0,0],tilt:0,gun:0,prev:null,resetPinch:false,prevArm:null}}
 let hands={left:freshHand(),right:freshHand()};
 function release(){beamLock=null;hands={left:freshHand(),right:freshHand()};keys={};stick=[0,0];drag=null;$('knob').style.transform=''}
-function reset(){p={pos:[0,0,36],vel:[0,0,0],yaw:0,pitch:0,bank:0,hp:100};enemies=[[0,-12,0],[2,-72,30],[64,-55,0],[-64,-3,0],[2,-138,50],[-63,-125,36]].map(([x,z,y],i)=>({pos:[x,y,z],home:y,hp:3,cd:3+i,lock:0,id:i}));missiles=[];beams=[];t=0;active=false;mode='play';fireCD=0;meleeCD={left:0,right:0};threat='';alertClock=0;flatHover=false;rollTimer=flatPunch=0;rollSide=1;msgUntil=0;release()}
+function reset(){
+  particles.length=0;burstBatch=null;strideDistance=jetTime=0;
+  p={pos:[0,0,36],vel:[0,0,0],yaw:0,pitch:0,bank:0,hp:100};enemies=[[0,-12,0],[2,-72,30],[64,-55,0],[-64,-3,0],[2,-138,50],[-63,-125,36]].map(([x,z,y],i)=>({pos:[x,y,z],home:y,hp:3,cd:3+i,lock:0,id:i}));missiles=[];beams=[];t=0;active=false;mode='play';fireCD=0;meleeCD={left:0,right:0};threat='';alertClock=0;flatHover=false;rollTimer=flatPunch=0;rollSide=1;msgUntil=0;release()}
 function tell(s){msg=s;msgUntil=t+1.5}
 function blocked(v,r=0){return buildings.some(([x,z,w,d,h])=>Math.abs(v[0]-x)<w/2+r&&Math.abs(v[2]-z)<d/2+r&&v[1]<h-.05)}
 function ground(){let h=0;for(let [x,z,w,d,H] of buildings)if(Math.abs(p.pos[0]-x)<w/2+1.2&&Math.abs(p.pos[2]-z)<d/2+1.2&&p.pos[1]>=H-.07)h=Math.max(h,H);return h}
 function rayBox(o,d,b,limit){let [x,z,w,dep,h]=b,lo=0,hi=limit;for(let [i,mn,mx] of [[0,x-w/2,x+w/2],[1,0,h],[2,z-dep/2,z+dep/2]]){if(Math.abs(d[i])<.00001){if(o[i]<mn||o[i]>mx)return Infinity;continue}let a=(mn-o[i])/d[i],c=(mx-o[i])/d[i];lo=Math.max(lo,Math.min(a,c));hi=Math.min(hi,Math.max(a,c));if(lo>hi)return Infinity}return lo}
 function cover(o,d,dist){let min=dist;for(let b of buildings)min=Math.min(min,rayBox(o,d,b,min));return min}
-const target=e=>add(e.pos,[0,4.8,0]),eyePos=()=>add(p.pos,[0,6,0]),basis=()=>mat(rot(p.yaw,'y'),rot(p.bank,'z')),world=(v)=>add(eyePos(),point(basis(),mul(v,9),0));
-function hurt(e,n){e.hp-=n;if(e===beamLock&&e.hp<=0)beamLock=null;tell(e.hp<=0?'CONTACT DOWN':'HIT');if(enemies.every(a=>a.hp<=0)){mode='win';missiles=[];tell('DISTRICT SECURED')}}
+// One XR metre is one metre in the city. The ninefold reach belongs
+// only to the mech's external manipulators, never to the headset or seat.
+const seatHeight=10.5,armScale=9;
+const target=e=>add(e.pos,[0,4.8,0]);
+const eyePos=()=>add(p.pos,[0,session?seatHeight:6,0]);
+const basis=()=>mat(rot(p.yaw,'y'),rot(p.bank,'z'));
+const world=v=>add(eyePos(),point(basis(),v,0));
+const armWorld=v=>world(mul(v,armScale));
+function hurt(e,n,pointOfHit=target(e)){
+  if(e.hp<=0)return;
+  e.hp=Math.max(0,e.hp-n);
+  const destroyed=e.hp===0;
+  if(e===beamLock&&destroyed)beamLock=null;
+  const center=destroyed?target(e):pointOfHit;
+  burst(center,destroyed);
+  sound(destroyed?'blast':'strike',center);
+  tell(destroyed?'CONTACT DOWN':'HIT');
+  if(enemies.every(a=>a.hp<=0)){
+    mode='win';missiles=[];threat='';tell('DISTRICT SECURED');
+  }
+}
 // The beam tracks an enemy, never the camera. Use the same world-space
 // firing solution for the two eyes, the finger guide and the shot.
 const beamRange=220, hitRadius=2.8;
@@ -1165,15 +1349,16 @@ function shoot(o,d){
   if(fireCD>0||mode!=='play')return;
   d=unit(d);
   const {victim,distance}=firstMech(o,d,cover(o,d,beamRange));
-  if(victim)hurt(victim,1);
+  const hit=add(o,mul(d,Math.max(.5,distance)));
+  if(victim)hurt(victim,1,hit);
   const view=mat(basis(),rot(p.pitch,'x'));
-  const muzzle=session?o:add(o,point(view,[2.6,-1.05,-4.8],0));
-  beams.push({a:muzzle,b:add(o,mul(d,Math.max(.5,distance))),life:.12});
+  const muzzle=session?add(o,mul(d,Math.min(2,distance*.4))):add(o,point(view,[2.6,-1.05,-4.8],0));
+  beams.push({a:muzzle,b:hit,life:.12});
   fireCD=.28;
-  beep(340,83,.10,0,.029);
+  sound('beam');
 }
 function sweep(a,b,e){let d=sub(b,a),v=sub(target(e),a),k=clamp(dot(v,d)/(dot(d,d)||1),0,1);return len(sub(v,mul(d,k)))<3.65}
-function melee(side,a,b){if(meleeCD[side]>0)return;for(let e of enemies){if(e.hp<=0||!sweep(a,b,e))continue;let d=sub(target(e),a);if(cover(a,unit(d),len(d))<len(d)-.1)continue;hurt(e,3);meleeCD[side]=.55;beep(105,39,.17);return}}
+function melee(side,a,b){if(meleeCD[side]>0)return;for(let e of enemies){if(e.hp<=0||!sweep(a,b,e))continue;let d=sub(target(e),a);if(cover(a,unit(d),len(d))<len(d)-.1)continue;hurt(e,3);meleeCD[side]=.55;sound('strike',null,.85);return}}
 function jointData(frame,src,m){let j={};for(let [name,space] of src.hand){let q=frame.getJointPose(space,ref);if(!q)return null;let v=q.transform.position;j[name]=point(m,[v.x,v.y,v.z]);}return j}
 const tip=f=>f==='thumb'?'thumb-tip':f+'-finger-tip',base=f=>f+'-finger-phalanx-proximal',mid=f=>f+'-finger-phalanx-intermediate';
 function straight(j,f){return dot(unit(sub(j[mid(f)],j[base(f)])),unit(sub(j[tip(f)],j[mid(f)])))}
@@ -1212,7 +1397,9 @@ function armEnd(s) {
   }
   return add([k*.51,-.30,-.73],mul(sub(h.j[base('middle')],[k*.24,-.20,-.34]),1.8));
 }
-function handMelee(dt){for(let s of sides){let h=hands[s];if(!h.j||h.held){h.prevArm=null;continue}let end=world(armEnd(s)),closed=['index','middle','ring'].every(f=>straight(h.j,f)<.55);if(h.prevArm&&closed&&len(sub(end,h.prevArm))<3&&len(sub(end,h.prevArm))/dt>5){active=true;melee(s,h.prevArm,end)}h.prevArm=end}}
+function handMelee(dt){for(let s of sides){let h=hands[s];if(!h.j||h.held){h.prevArm=null;continue}let end=armWorld(armEnd(s)),closed=['index','middle','ring'].every(f=>straight(h.j,f)<.55);if(h.prevArm&&closed&&len(sub(end,h.prevArm))<3&&len(sub(end,h.prevArm))/dt>5){
+  if(t>=(h.nextServo||0)){sound('servo',null,.85,s==='left'?-.42:.42);h.nextServo=t+.38}
+  active=true;melee(s,h.prevArm,end)}h.prevArm=end}}
 function controlAxis(n) {
   if (!comfort) return Math.sign(n) * clamp((Math.abs(n)-.014)/.09, 0, 1);
   // Ignore small grip changes and ease into motion near the center.
@@ -1284,14 +1471,39 @@ function movePilot(dt) {
   p.pos[1] = clamp(p.pos[1]+p.vel[1]*dt,floor,100);
   if ((p.pos[1]===floor && p.vel[1]<0) || (p.pos[1]===100 && p.vel[1]>0)) p.vel[1]=0;
 }
-function tick(dt){if(paused||mode!=='play')return;t+=dt;fireCD-=dt;for(let s of sides)meleeCD[s]-=dt;flatPunch=Math.max(0,flatPunch-dt*1.5);rollTimer=Math.max(0,rollTimer-dt);
+function tick(dt){
+  if(paused)return;
+  advanceBursts(dt);
+  beams=beams.filter(b=>(b.life-=dt)>0);
+  if(mode!=='play')return;
+  t+=dt;fireCD-=dt;for(let s of sides)meleeCD[s]-=dt;flatPunch=Math.max(0,flatPunch-dt*1.5);rollTimer=Math.max(0,rollTimer-dt);
+const before=p.pos.slice(),airborne=before[1]>ground()+.12;
 movePilot(dt);
+if(active)driveSound(dt,before,airborne);
 if(session)handMelee(dt);
 if(mode==='play')updateRifle();
-beams=beams.filter(b=>(b.life-=dt)>0);
-if(!active)return;let locking=false;for(let e of enemies){if(e.hp<=0)continue;if(e.home)e.pos[1]=e.home+Math.sin(t+e.id)*1.8;let delta=sub(p.pos,e.pos),horizontal=unit([delta[0],0,delta[2]]);if(len(delta)>(e.home?34:8)){let next=add(e.pos,mul(horizontal,dt*(e.home?3:2.6)));if(!blocked(next,2))e.pos=next}
+if(!active||mode!=='play')return;let locking=false;for(let e of enemies){if(e.hp<=0)continue;if(e.home)e.pos[1]=e.home+Math.sin(t+e.id)*1.8;let delta=sub(p.pos,e.pos),horizontal=unit([delta[0],0,delta[2]]);if(len(delta)>(e.home?34:8)){let next=add(e.pos,mul(horizontal,dt*(e.home?3:2.6)));if(!blocked(next,2))e.pos=next}
 let o=target(e),aim=sub(eyePos(),o),d=len(aim),dir=unit(aim);e.cd-=dt;if(e.cd>0)continue;if(d>110||cover(o,dir,d)<d-.25){e.lock=0;continue}e.lock+=dt;locking=true;if(e.lock>2.25){missiles.push({pos:o,dir,life:5.5,guide:2.4});e.lock=0;e.cd=6+e.id*.51}}
-missiles=missiles.filter(m=>{let aim=sub(eyePos(),m.pos);if((m.guide-=dt)>0)m.dir=unit(mix(m.dir,unit(aim),1-Math.exp(-1.2*dt)));let step=dt*23;if(cover(m.pos,m.dir,step)<step)return false;m.pos=add(m.pos,mul(m.dir,step));if(len(sub(eyePos(),m.pos))<2.3){p.hp=Math.max(0,p.hp-12);tell('HULL IMPACT');if(!p.hp){mode='lose';beamLock=null};return false}return (m.life-=dt)>0});
+missiles=missiles.filter(m=>{
+  if(mode!=='play')return false;
+  const aim=sub(eyePos(),m.pos);
+  if((m.guide-=dt)>0)m.dir=unit(mix(m.dir,unit(aim),1-Math.exp(-1.2*dt)));
+  const step=dt*23;
+  if(cover(m.pos,m.dir,step)<step)return false;
+  m.pos=add(m.pos,mul(m.dir,step));
+  if(len(sub(eyePos(),m.pos))<2.3){
+    p.hp=Math.max(0,p.hp-12);
+    tell('HULL IMPACT');
+    const impact=add(eyePos(),mul(unit(sub(m.pos,eyePos())),2.35));
+    burst(impact,!p.hp,true);
+    sound('strike',impact);
+    sound('blast',impact,p.hp ? .46 : 1);
+    if(!p.hp){mode='lose';beamLock=null}
+    return false;
+  }
+  return (m.life-=dt)>0;
+});
+if(mode==='lose'){threat='';missiles=[];return}
 let warning=missiles.length?'MISSILE INBOUND':locking?'ENEMY LOCK':'';if(warning!==threat)alertClock=0;threat=warning;alertClock-=dt;if(threat&&alertClock<=0){if(missiles.length){beep(1140,930,.075);beep(720,710,.07,.10);alertClock=.34}else{beep(485,665,.18);alertClock=.82}}}
 function dynamicBatch(b){gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(mesh),gl.DYNAMIC_DRAW);let n=mesh.length/10;mesh=[];return [b,n]}
 const dyn=gl.createBuffer(),armBuffer=gl.createBuffer(),cab=gl.createBuffer();
@@ -1430,7 +1642,92 @@ function aimBrackets(enemy){
     }
   }
 }
+// Transient effects use one depth-tested batch for both eyes. No camera shake.
+const particles=[],burstBuffer=gl.createBuffer();
+let burstBatch=null;
+const smoke=11,flame=12,spark=13,flash=14;
+function burst(center,destroyed=false,hull=false){
+  const size=(destroyed?1:.24)*(hull ? .21:1);
+  const random=(a,b)=>a+(b-a)*Math.random();
+  const addParticle=(kind,life,radius,velocity,offset=[0,0,0],delay=0)=>{
+    particles.push({kind,life,radius:radius*size,v:velocity,pos:add(center,mul(offset,size)),
+      age:-delay,spin:random(-pi,pi),phase:Math.random(),size});
+  };
+  addParticle(flash,destroyed ? .27:.14,8,[0,0,0]);
+  for(let i=0;i<(destroyed?46:16);i++){
+    const speed=random(8,35)*(hull ? .35:destroyed?1:.63);
+    const dir=unit([random(-1,1),random(-.55,1.15),random(-1,1)]);
+    addParticle(spark,random(.22,destroyed?1.24:.52),random(.052,.106),mul(dir,speed));
+  }
+  for(let i=0;i<(destroyed?13:4);i++){
+    const offset=[random(-1.8,1.8),random(-2.3,2.3),random(-1.8,1.8)];
+    const drift=mul([offset[0]*1.36,random(2,7),offset[2]*1.36],size);
+    const delay=i===0?0:Math.random()*(destroyed ? .24:.04);
+    addParticle(flame,random(.42,.95)*(destroyed?1:.34),random(2.6,4.7),drift,offset,delay);
+    addParticle(smoke,random(1.6,2.85)*(destroyed?1:.36),random(3,5.1),
+      add(drift,[.9,1,0]),offset,delay+.06);
+  }
+  if(particles.length>240)particles.splice(0,particles.length-240);
+}
+function advanceBursts(dt){
+  let count=0;
+  for(const part of particles){
+    part.age+=dt;
+    if(part.age>=part.life)continue;
+    if(part.age>0){
+      const step=Math.min(part.age,dt);
+      if(part.kind===spark){
+        const drag=Math.exp(-1.35*step);
+        part.v[0]*=drag;part.v[2]*=drag;part.v[1]=part.v[1]*drag-18*step;
+      }
+      for(let i=0;i<3;i++)part.pos[i]+=part.v[i]*step;
+      if(part.pos[1]<.25){
+        part.pos[1]=.25;part.v[1]=Math.abs(part.v[1])*.37;
+      }
+    }
+    particles[count++]=part;
+  }
+  particles.length=count;
+}
+function buildBursts(){
+  burstBatch=null;
+  if(!particles.length)return;
+  const pilot=eyePos();
+  for(const q of particles)q.depth=len(sub(q.pos,pilot));
+  particles.sort((a,b)=>b.depth-a.depth);
+  for(const q of particles){
+    if(q.age<0||q.depth<.65)continue;
+    const f=q.age/q.life;
+    const n=unit(sub(pilot,q.pos));
+    const tangent=unit(cross(n,Math.abs(n[1])>.99?[1,0,0]:[0,1,0]));
+    let x,y;
+    if(q.kind===spark){
+      const width=Math.max(q.depth*.0019,q.radius*Math.sqrt(q.size));
+      x=mul(unit(cross(q.v,n)),width);
+      y=mul(unit(cross(n,x)),width+len(q.v)*.027);
+    }else{
+      const r=Math.min(q.depth*.46,q.radius*(q.kind===flash?1:.32+Math.sqrt(f)));
+      const a=q.spin+f*.45;
+      x=mul(add(mul(tangent,Math.cos(a)),mul(cross(n,tangent),Math.sin(a))),r);
+      y=cross(n,x);
+    }
+    for(const [u,v] of [[-1,-1],[1,-1],[1,1],[-1,-1],[1,1],[-1,1]]){
+      mesh.push(q.pos[0]+u*x[0]+v*y[0],q.pos[1]+u*x[1]+v*y[1],
+        q.pos[2]+u*x[2]+v*y[2],u,v,f,q.phase,q.size,0,q.kind);
+    }
+  }
+  if(mesh.length)burstBatch=dynamicBatch(burstBuffer);
+}
+function drawBursts(matrix,from){
+  if(!burstBatch)return;
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+  draw(burstBatch,matrix,from);
+  gl.disable(gl.BLEND);
+}
+
 function movingWorld(){
+  buildBursts();
   if(beamLock)aimBrackets(beamLock);
   for(const e of enemies){
     if(e.hp<=0||e.home)continue;
@@ -1713,7 +2010,8 @@ function instrument(){
   const status='HULL '+p.hp+'%   ALT '+altitude+'m   CONTACTS '+contacts.length+' · '+main;
   if($('status').textContent!==status)$('status').textContent=status;
   paintCenter(contacts,main,hint);
-  paintAux(monitors[1],'FLIGHT',altitude,'M ALT',altitude/100,mint,state+'  '+Math.round(speed)+' M/S');
+  const height=session?eyePos()[1]-ground():altitude;
+  paintAux(monitors[1],'FLIGHT',session?height.toFixed(1):height,session?'M EYE AGL':'M ALT',clamp(height/100,0,1),mint,state+'  '+Math.round(speed)+' M/S');
   paintAux(monitors[2],'BEAM RIFLE',Math.round(charge*100)+'%','CHARGE',charge,charge===1?violet:gold,
     missiles.length?'MISSILES  '+missiles.length:
     beamLock?'LOCK  '+Math.round(len(sub(target(beamLock),eyePos())))+' M':charge===1?'READY':'CHARGING');
@@ -1756,7 +2054,16 @@ function render(projection,eyeView,worldBatch,{arms,gloves},viewport){
   const viewProjection=mat(projection,eyeView);
   const orientation=basis();
   const origin=eyePos();
-  const wm=mat(viewProjection,mat(scale(1/9),inv(mat(trans(origin),orientation))));
+  // The exterior can use a longer near plane for road and facade depth
+  // precision. Keep the headset's off-centre optics and full eye separation.
+  const outside=projection.slice();
+  if(session){
+    const near=.3,far=900;
+    outside[10]=-(far+near)/(far-near);
+    outside[14]=-2*far*near/(far-near);
+  }
+  const exterior=session?mat(outside,eyeView):mat(viewProjection,scale(1/9));
+  const wm=mat(exterior,inv(mat(trans(origin),orientation)));
   // Keep the console anchored to the seat in VR and to the viewport on a flat screen.
   const cm=session?viewProjection:(panelFit||projection);
   const localEye=session?point(inv(eyeView),[0,0,0]):[0,0,0];
@@ -1770,10 +2077,13 @@ function render(projection,eyeView,worldBatch,{arms,gloves},viewport){
   draw(worldBatch,wm,origin);
   gl.uniformMatrix3fv(seatLight,false,[...orientation.slice(0,3),...orientation.slice(4,7),...orientation.slice(8,11)]);
   gl.uniform1f(passLoc,2);
-  for (const arm of arms) draw(arm,session?cm:projection,localEye);
+  const armView=session?mat(exterior,scale(armScale)):projection;
+  const armEye=session?mul(localEye,1/armScale):localEye;
+  for (const arm of arms) draw(arm,armView,armEye);
   gl.uniform1f(passLoc,0);
   gl.depthMask(false);
   draw(sky,mat(wm,trans(origin)),[0,0,0]);
+  drawBursts(wm,origin);
   gl.depthMask(true);
 
   // Preserve the finished exterior color, then give the cabin its own depth.
@@ -1798,10 +2108,11 @@ function render(projection,eyeView,worldBatch,{arms,gloves},viewport){
 function perspective(aspect){let f=1.48;return [f/aspect,0,0,0,0,f,0,0,0,0,-1.0002,-1,0,0,-.026,0]}
 function flatFrame(now){requestAnimationFrame(flatFrame);if(session)return;document.body.classList.toggle("looking",Math.abs(p.pitch)>.05);let dt=clamp((now-last)/1000,.001,.045);last=now;tick(dt);let d=Math.min(devicePixelRatio||1,1.4),w=Math.max(1,Math.round(canvas.clientWidth*d)),h=Math.max(1,Math.round(canvas.clientHeight*d));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,w,h);gl.clear(gl.DEPTH_BUFFER_BIT);instrument();render(perspective(w/h),rot(-p.pitch,'x'),movingWorld(),cockpit())}
 let restarting=false;function xrFrame(now,frame){let s=frame.session;if(s!==session)return;s.requestAnimationFrame(xrFrame);let dt=clamp((now-last)/1000,.001,.04);last=now;let pose=frame.getViewerPose(ref);if(!pose||s.visibilityState!=='visible'){release();stabilizeSeat();return}if(!calibrated){let m=pose.transform.matrix;seat=mat(trans([m[12],m[13],m[14]]),rot(Math.atan2(m[8],m[10]),'y'));calibrated=true}
+headRight=point(mat(inv(seat),pose.transform.matrix),[1,0,0],0);
 readHands(frame,dt);if(mode!=='play'&&hands.left.held&&hands.right.held&&!restarting){reset();restarting=true}else if(!hands.left.held&&!hands.right.held)restarting=false;tick(dt);gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);gl.clear(gl.DEPTH_BUFFER_BIT);instrument();let worldBatch=movingWorld(),cockpitBatch=cockpit();for(let v of pose.views){let r=layer.getViewport(v);gl.viewport(r.x,r.y,r.width,r.height);render(v.projectionMatrix,mat(v.transform.inverse.matrix,seat),worldBatch,cockpitBatch,r)}}
-async function enter(){wake();if(session)return;$('enter').disabled=true;let s;try{if(!navigator.xr||!await navigator.xr.isSessionSupported('immersive-vr'))throw Error('Open this link directly in Meta Quest Browser on your headset to enter immersive VR.');s=await navigator.xr.requestSession('immersive-vr',{requiredFeatures:['hand-tracking'],optionalFeatures:['local-floor']});await gl.makeXRCompatible();layer=new XRWebGLLayer(s,gl,{alpha:false,framebufferScaleFactor:.86});s.updateRenderState({baseLayer:layer,depthNear:.025,depthFar:130});ref=await s.requestReferenceSpace('local');ref.onreset=()=>{calibrated=false;release();stabilizeSeat()};session=s;stabilizeSeat();seat=null;calibrated=false;paused=false;release();$('panel').hidden=true;last=performance.now();s.addEventListener('end',()=>{session=null;ref=seat=layer=null;release();paused=true;explain('VR session ended. Return to the cockpit or enter VR again.');last=performance.now()},{once:true});s.requestAnimationFrame(xrFrame)}catch(e){if(s&&s!==session)await s.end().catch(()=>{});explain(e.name==='NotSupportedError'?'Hand tracking is required. Enable it in Quest settings, put the controllers down, and try again.':e.message)}finally{$('enter').disabled=false}}
+async function enter(){wake();if(session)return;$('enter').disabled=true;let s;try{if(!navigator.xr||!await navigator.xr.isSessionSupported('immersive-vr'))throw Error('Open this link directly in Meta Quest Browser on your headset to enter immersive VR.');s=await navigator.xr.requestSession('immersive-vr',{requiredFeatures:['hand-tracking'],optionalFeatures:['local-floor']});await gl.makeXRCompatible();layer=new XRWebGLLayer(s,gl,{alpha:false,framebufferScaleFactor:.86});s.updateRenderState({baseLayer:layer,depthNear:.025,depthFar:900});ref=await s.requestReferenceSpace('local');ref.onreset=()=>{calibrated=false;release();stabilizeSeat()};session=s;stabilizeSeat();seat=null;calibrated=false;paused=false;release();$('panel').hidden=true;last=performance.now();s.addEventListener('end',()=>{session=null;headRight=[1,0,0];ref=seat=layer=null;release();paused=true;explain('VR session ended. Return to the cockpit or enter VR again.');last=performance.now()},{once:true});s.requestAnimationFrame(xrFrame)}catch(e){if(s&&s!==session)await s.end().catch(()=>{});explain(e.name==='NotSupportedError'?'Hand tracking is required. Enable it in Quest settings, put the controllers down, and try again.':e.message)}finally{$('enter').disabled=false}}
 $('enter').onclick=enter;$('help').onclick=()=>{paused=true;release();explain('')};$('close').onclick=()=>{paused=false;$('panel').hidden=true;wake();if(mode!=='play')reset()};
-function key(k,on){if(session||paused)return;if(on){active=true;wake();if(!keys[k]){if(k==='KeyH')flatHover=!flatHover;if(k==='Space'&&!flatHover&&p.pos[1]<=ground()+.12)p.vel[1]=19;if(k==='KeyQ'||k==='KeyR'){p.airRoll=flatHover||p.pos[1]>ground()+.8;rollTimer=.68;rollSide=k==='KeyQ'?1:-1}if(k==='KeyE'&&flatPunch<=0){flatPunch=.6;melee('left',world([-.22,-.1,-.3]),world([-.15,-.12,-1.6]))}if(k==='Enter'&&mode!=='play')reset()}}keys[k]=on}
+function key(k,on){if(session||paused)return;if(on){active=true;wake();if(!keys[k]){if(k==='KeyH')flatHover=!flatHover;if(k==='Space'&&!flatHover&&p.pos[1]<=ground()+.12)p.vel[1]=19;if(k==='KeyQ'||k==='KeyR'){p.airRoll=flatHover||p.pos[1]>ground()+.8;rollTimer=.68;rollSide=k==='KeyQ'?1:-1}if(k==='KeyE'&&flatPunch<=0){flatPunch=.6;sound('servo');melee('left',armWorld([-.22,-.1,-.3]),armWorld([-.15,-.12,-1.6]))}if(k==='Enter'&&mode!=='play')reset()}}keys[k]=on}
 onkeydown=e=>{if(paused)return;if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code))e.preventDefault();if(!e.repeat)key(e.code,true)};onkeyup=e=>key(e.code,false);onblur=()=>{if(!session)release()};
 document.querySelectorAll('[data-key]').forEach(b=>{b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);key(b.dataset.key,true)};b.onlostpointercapture=()=>key(b.dataset.key,false)});
 let joyId=null;function joystick(e){let r=$('pad').getBoundingClientRect(),s=r.width*.34,x=(e.clientX-r.left-r.width/2)/s,y=(e.clientY-r.top-r.height/2)/s,n=Math.max(1,Math.hypot(x,y));stick=[x/n,-y/n];$('knob').style.transform='translate('+stick[0]*s+'px,'+-stick[1]*s+'px)'}
