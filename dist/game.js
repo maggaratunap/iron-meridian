@@ -884,85 +884,85 @@ function plate(x,y,z,w,h,d,tint){
               [x,y+h-lip,z,w,d],[x,y+h,z,w-lip,d-lip]]);
 }
 const graphite='202325', gunmetal='444749', piston='9fa2a0', ivory='9d9e94', safety='c98937';
-// Canopy hoops and instrument coaming are fixed to the seat.
+// Mechanical collars on the seat-mounted hardware.
 function collar(a,b,at,width,radius,tint,material=1){
   let half=width/len(sub(a,b))*.5;
   rod(mix(a,b,at-half),mix(a,b,at+half),radius,tint,material,radius,10);
 }
-for(let s of [-1,1]){
-  const bottom=[s*.68,-.45,-.71],pivot=[s*.87,.35,-1.02],top=[s*.51,.69,-1.22];
-  for(let [a,b] of [[bottom,pivot],[pivot,top],[top,[0,.69,-1.22]],[pivot,[s*.62,.46,.46]]]){
-    rod(a,b,.042,graphite,1,.042,8);
-    rod(add(a,[-s*.032,0,.017]),add(b,[-s*.032,0,.017]),.013,piston,1,.013,6);
-    for(let u of [.08,.88])collar(a,b,u,.055,.051,gunmetal);
-    collar(a,b,.16,.016,.044,safety);
+// An open, panoramic seat. Panel dimensions are in metres and each glass
+// surface and its matching frame share a local coordinate system.
+const monitors = [
+  {center:[0,-.319,-.795], width:.462, height:.31, yaw:0, pitch:-.20, region:[0,0,640,440]},
+  ...[-1,1].map(side=>({
+    center:[side*.376,-.359,-.767],width:.215,height:.157,
+    yaw:-side*.37,pitch:-.30,region:[648,side<0?0:264,376,248]
+  }))
+];
+const glass=[];
+function makeMonitor({center,width,height,yaw,pitch,region}){
+  const pose=mat(trans(center),mat(rot(yaw,'y'),rot(pitch,'x')));
+  const first=mesh.length;
+  const halfW=width/2,halfH=height/2;
+  const [u,v,du,dv]=region;
+  const caseColor='696768';
+  plate(0,-halfH-.025,-.04,width+.048,height+.05,.064,caseColor);
+  plate(0,-halfH-.010,-.013,width+.020,height+.020,.018,'17171e');
+  for(const side of [-1,1]){
+    const x=side*(halfW+.015);
+    box(x,-halfH,.001,.012,height,.009,'45444a',1);
+    for(const y of [-halfH+.006,halfH-.006]){
+      rod([x,y,.003],[x,y,.011],.0045,'a2a0a1',1,.004,6);
+      box(x,y-.0006,.0115,.005,.0012,.001,graphite);
+    }
+    box(0,side*(halfH+.014)-.005,.002,width+.01,.01,.012,'504f53',1);
+    for(let i=0;i<4;i++){
+      const keyX=side*(halfW-.019-i*.021);
+      box(keyX,-halfH-.019,.009,.014,.008,.006,'1a1b22',1);
+      box(keyX,-halfH-.016,.0125,.006,.0016,.001,'918ba7',3);
+    }
+    const hinge=[side*(halfW+.023),-halfH*.61,-.033];
+    rod(hinge,add(hinge,[side*.014,0,0]),.021,gunmetal,1,.021,12);
   }
-  // Braced canopy, latches and exposed conduit.
-  for(let a of [.19,.73]){
-    let p=mix(bottom,pivot,a);
-    plate(p[0],p[1]-.045,p[2]+.013,.094,.09,.082,graphite);
-    for(let off of [-.024,.024]){
-      let end=add(p,[off,0,.063]);
-      rod(p,end,.009,piston,1,.009,6);
-      box(end[0],end[1],end[2],.011,.002,.002,graphite);
+  box(0,-halfH-.018,.009,width*.21,.004,.006,yaw===0?'ef6e52':'9e9add',3);
+  for(let k=first;k<mesh.length;k+=10){
+    const xyz=point(pose,mesh.slice(k,k+3));
+    const normal=point(pose,mesh.slice(k+3,k+6),0);
+    for(let i=0;i<3;i++){
+      mesh[k+i]=xyz[i];
+      mesh[k+i+3]=normal[i];
     }
   }
+  for(const [a,b] of [[0,0],[0,1],[1,1],[0,0],[1,1],[1,0]]){
+    glass.push(...point(pose,[(a-.5)*width,(.5-b)*height,0]),
+      (u+1+a*(du-2))/1024,(v+1+b*(dv-2))/512);
+  }
+}
+for(const screen of monitors)makeMonitor(screen);
+plate(0,-.82,-.78,.136,.344,.114,graphite);
+plate(0,-.56,-.791,.109,.058,.06,gunmetal);
+for(const side of [-1,1]){
+  // Pivoting monitor struts, exposed cable runs and low control housings.
+  const base=[side*.342,-.595,-.493],joint=[side*.389,-.469,-.755];
+  rod(base,joint,.036,'4c5059',1,.026,8);
+  collar(base,joint,.61,.092,.039,graphite);
+  rod([side*.11,-.54,-.79],joint,.023,'575964',1,.026,8);
   for(let i=0;i<3;i++){
-    let delta=[s*(.013*i-.012),0,.05];
-    rod(add(mix(bottom,pivot,.20),delta),add(mix(bottom,pivot,.75),delta),
-        .0055,i===1?'554739':'262a28',1,.0055,7);
+    const off=[side*(.019+i*.012),-.023,.002];
+    rod(add(base,off),add(joint,off),.006,i===1?'6b5540':graphite,1);
   }
-  for(let i=0;i<5;i++)collar(bottom,pivot,.61+i*.013,.006,.046,gunmetal);
-  for(let k=0;k<6;k++){
-    const pos=mix(pivot,top,.07+k*.158);
-    rod(pos,add(pos,[0,0,.049]),.008,'8d8f89',1,.008,6);
+  plate(side*.337,-.59,-.244,.173,.128,.49,gunmetal);
+  plate(side*.328,-.471,-.26,.15,.023,.371,graphite);
+  for(let i=0;i<5;i++){
+    box(side*.363,-.446,-.38+i*.025,.037,.014,.018,'535560',1);
+    box(side*.363,-.432,-.38+i*.025,.019,.002,.007,i===0?'e6aa54':'8787bb',3);
   }
-  for(let k=0;k<8;k++){
-    const x=s*(.048+.055*k);
-    rod([x,.679,-1.21],[x,.679,-1.17],.007,piston,1,.006,6);
-  }
-  plate(s*.30,-.437,-.697,.169,.151,.026,'161a1c');
-  for(let i of [-1,1]){
-    let x=s*(.303+i*.079);
-    for(let y of [-.30,-.39])rod([x,y,-.687],[x,y,-.676],.005,'737c7f',1,.005,6);
-  }
-  for(let i=0;i<3;i++)collar(bottom,pivot,.49+i*.024,.005,.044,'85a5a2',3);
-  rod([s*.66,-.5,-.62],[s*.34,-.304,-.77],.054,gunmetal,1);
-  plate(s*.53,-.58,-.13,.15,.16,.86,graphite);
-  plate(s*.385,-.49,-.37,.28,.095,.32,gunmetal);
-  for(let j=0;j<6;j++)box(s*.46,-.39,-.46+j*.034,.06,.012,.017,j<2?safety:'537286',1);
-  // Two raised dash pods with toggles and guarded indicator lamps.
-  plate(s*.301,-.459,-.785,.18,.169,.18,graphite);
-  for(let j=0;j<6;j++){
-    box(s*(.24+j*.023),-.323,-.684,.013,.021,.012,j<4?'77e7ca':'fbab56',3);
-    box(s*(.24+j*.023),-.369,-.68,.012,.026,.018,gunmetal,1);
-  }
-  for(let j=0;j<3;j++){
-    let x=s*(.248+j*.05);
-    rod([x,-.41,-.704],[x,-.41,-.675],.018,piston,1,.016,10);
-    rod([x,-.41,-.67],[x,-.396,-.655],.006,graphite,1);
-  }
-  for(let j=0;j<6;j++)box(s*(.245+j*.022),-.29,-.79,.013,.005,.112,'111e29');
+  rod([side*.255,-.66,.085],[side*.345,-.55,-.398],.054,graphite,1);
+  plate(side*.122,-.78,-.61,.158,.07,.287,gunmetal);
+  for(let k=0;k<5;k++)box(side*.122,-.706,-.688+k*.041,.13,.008,.012,graphite);
 }
-plate(0,-.462,-.79,.48,.206,.171,gunmetal);
-plate(0,-.452,-.70,.461,.181,.045,graphite);
-plate(0,-.272,-.775,.46,.025,.164,'263942');
-for(let k=-5;k<=5;k++)box(k*.028,-.246,-.786,.017,.0025,.086,'101c25');
-for(let k of [-1,1]){
-  box(k*.194,-.27,-.69,.037,.008,.006,safety,3);
-  for(let j of [-.42,-.3])rod([k*.21,j,-.68],[k*.21,j,-.67],.006,piston,1,.006,6);
-}
-box(0,-.78,-.32,1.2,.08,1.18,'253a40');
+plate(0,-.84,-.145,.56,.062,1.22,graphite);
 plate(0,-.64,.20,.48,.14,.46,gunmetal);
 plate(0,-.58,.39,.48,.65,.09,'384951');
-// Lower bulkhead with a recessed footwell behind the instrument cluster.
-box(0,-.82,-.76,1.29,.42,.073,graphite);
-for(let side of [-1,1]){
-  plate(side*.437,-.74,-.69,.25,.31,.093,gunmetal);
-  for(let j=0;j<6;j++)box(side*.435,-.654+j*.028,-.639,.154,.013,.014,graphite);
-  rod([side*.24,-.71,-.59],[side*.25,-.416,-.724],.022,graphite,1,.018);
-  rod([side*.20,-.71,-.59],[side*.21,-.416,-.724],.014,'5d574a',1,.012);
-}
 const shell=upload(gl.STATIC_DRAW);
 
 function orbModel(accent){
@@ -1024,12 +1024,12 @@ function configureVR() {
 }
 configureVR();
 
-function drawOrbs(cm){
-  draw(mounts,cm,[0,0,0]);
+function drawOrbs(cm,localEye){
+  draw(mounts,cm,localEye);
   for(let [index,s] of sides.entries()){
     const hand=hands[s],offset=hand.held?mul(hand.disp,.35):[0,0,0];
     const pos=add(homes[s],offset),model=mat(trans(pos),rot(hand.tilt,'z'));
-    draw(spheres[hand.held?2:index],mat(cm,model),point(inv(model),[0,0,0]));
+    draw(spheres[hand.held?2:index],mat(cm,model),point(inv(model),localEye));
   }
 }
 let audio;function wake(){try{audio||=new AudioContext();audio.resume().catch(()=>{})}catch{}}
@@ -1046,7 +1046,14 @@ function rayBox(o,d,b,limit){let [x,z,w,dep,h]=b,lo=0,hi=limit;for(let [i,mn,mx]
 function cover(o,d,dist){let min=dist;for(let b of buildings)min=Math.min(min,rayBox(o,d,b,min));return min}
 const target=e=>add(e.pos,[0,4.8,0]),eyePos=()=>add(p.pos,[0,6,0]),basis=()=>mat(rot(p.yaw,'y'),rot(p.bank,'z')),world=(v)=>add(eyePos(),point(basis(),mul(v,9),0));
 function hurt(e,n){e.hp-=n;tell(e.hp<=0?'CONTACT DOWN':'HIT');if(enemies.every(a=>a.hp<=0)){mode='win';missiles=[];tell('DISTRICT SECURED')}}
-function shoot(o,d){if(fireCD>0||mode!=='play')return;d=unit(d);let best=cover(o,d,220),victim=null;for(let e of enemies){if(e.hp<=0)continue;let b=target(e),v=sub(b,o),u=dot(d,v),closest=sub(v,mul(d,u)),rad=2.8;if(u<=0||len(closest)>rad)continue;let dist=Math.max(0,u-Math.sqrt(rad*rad-dot(closest,closest)));if(dist<best){best=dist;victim=e}}if(victim)hurt(victim,1);beams.push({a:o,b:add(o,mul(d,best)),life:.12});fireCD=.28;beep(340,83,.10,0,.029)}
+function shoot(o,d){if(fireCD>0||mode!=='play')return;d=unit(d);let best=cover(o,d,220),victim=null;for(let e of enemies){if(e.hp<=0)continue;let b=target(e),v=sub(b,o),u=dot(d,v),closest=sub(v,mul(d,u)),rad=2.8;if(u<=0||len(closest)>rad)continue;let dist=Math.max(0,u-Math.sqrt(rad*rad-dot(closest,closest)));if(dist<best){best=dist;victim=e}}if(victim)hurt(victim,1);
+  // Keep the camera ray for hit testing. Offset the visible barrel in screen mode.
+  const view=mat(basis(),rot(p.pitch,'x'));
+  const muzzle=session?o:add(o,point(view,[2.6,-1.05,-4.8],0));
+  beams.push({a:muzzle,b:add(o,mul(d,Math.max(.5,best))),life:.12});
+  fireCD=.28;
+  beep(340,83,.10,0,.029);
+}
 function sweep(a,b,e){let d=sub(b,a),v=sub(target(e),a),k=clamp(dot(v,d)/(dot(d,d)||1),0,1);return len(sub(v,mul(d,k)))<3.65}
 function melee(side,a,b){if(meleeCD[side]>0)return;for(let e of enemies){if(e.hp<=0||!sweep(a,b,e))continue;let d=sub(target(e),a);if(cover(a,unit(d),len(d))<len(d)-.1)continue;hurt(e,3);meleeCD[side]=.55;beep(105,39,.17);return}}
 function jointData(frame,src,m){let j={};for(let [name,space] of src.hand){let q=frame.getJointPose(space,ref);if(!q)return null;let v=q.transform.position;j[name]=point(m,[v.x,v.y,v.z]);}return j}
@@ -1078,7 +1085,14 @@ let fingerGun=s==='right'&&!h.held&&straight(j,'index')>.82&&['middle','ring','p
 h.gun=fingerGun?h.gun+dt:0;if(h.gun>.13){active=true;let d=unit(sub(j[tip('index')],j[base('index')]));shoot(world(add(j[tip('index')],mul(d,.07))),point(basis(),d,0))}
 }
 for(let s of sides)if(!seen.has(s)){hands[s]=freshHand();hands[s].resetPinch=true}}
-function armEnd(s){let h=hands[s],k=s==='left'?-1:1;if(!session||!h.j||h.held)return [k*.445,-.282,-.80-(s==='left'?flatPunch:0)];let j=h.j;return add([k*.51,-.30,-.73],mul(sub(j[base('middle')],[k*.24,-.20,-.34]),1.8))}
+function armEnd(s) {
+  const h=hands[s], k=s==='left'?-1:1;
+  if(!session || !h.j || h.held) {
+    const punch=s==='left'?flatPunch:0;
+    return [k*(.69-.72*punch),-.67+.87*punch,-.82-punch];
+  }
+  return add([k*.51,-.30,-.73],mul(sub(h.j[base('middle')],[k*.24,-.20,-.34]),1.8));
+}
 function handMelee(dt){for(let s of sides){let h=hands[s];if(!h.j||h.held){h.prevArm=null;continue}let end=world(armEnd(s)),closed=['index','middle','ring'].every(f=>straight(h.j,f)<.55);if(h.prevArm&&closed&&len(sub(end,h.prevArm))<3&&len(sub(end,h.prevArm))/dt>5){active=true;melee(s,h.prevArm,end)}h.prevArm=end}}
 function controlAxis(n) {
   if (!comfort) return Math.sign(n) * clamp((Math.abs(n)-.014)/.09, 0, 1);
@@ -1295,7 +1309,7 @@ for(let m of missiles){
 return dynamicBatch(dyn)}
 function gauntlet(s,rest=false){
   const k=s==='left'?-1:1,h=hands[s],free=!rest&&h.j&&!h.held;
-  const root=[k*.68,-.48,-.52],b=rest?[k*.445,-.282,-.80]:armEnd(s),elbow=add(mix(root,b,.32),[k*.08,-.019,.026]);
+  const root=[k*.79,-.67,-.52],b=rest?[k*.69,-.67,-.82]:armEnd(s),elbow=add(mix(root,b,.32),[k*.08,-.019,.026]);
   rod(root,elbow,.106,graphite,1,.086,8);
   rod(elbow,b,.093,gunmetal,1,.065,10);
   collar(elbow,b,.22,.083,.106,'607685');
@@ -1361,13 +1375,20 @@ function cockpit() {
     else batches.push(restingArms[side]);
     if (!hand.j) continue;
     const j = hand.j;
-    const tint = hand.held ? 'ffd499' : '9ad7d0';
+    const tint = hand.held ? 'e9be72' : 'c7c4d6';
+    const across=unit(sub(j[base('index')],j[base('pinky')]));
+    const palm=mix(j[base('index')],j[base('pinky')],.5);
+    const normal=unit(cross(across,sub(palm,j.wrist)));
+    const back=mul(normal,side==='left'?-.012:.012);
+    rod(j.wrist,palm,.027,'474654',1,.035,8);
+    rod(add(mix(j.wrist,palm,.22),back),add(mix(j.wrist,palm,.81),back),.025,'858391',1,.027,6);
     for (const f of ['thumb','index','middle','ring','pinky']) {
       const a = j[f==='thumb' ? 'thumb-phalanx-proximal' : base(f)];
       const b = j[f==='thumb' ? 'thumb-phalanx-distal' : mid(f)];
-      rod(j.wrist,a,.006,tint,3,.005,4);
-      rod(a,b,.006,tint,3,.005,4);
-      rod(b,j[tip(f)],.005,tint,3,.003,4);
+      rod(j.wrist,a,.010,'504e59',1,.012,6);
+      rod(a,b,.0105,'a5a1aa',1,.009,6);
+      rod(b,j[tip(f)],.009,'747482',1,.0065,6);
+      collar(a,b,.77,.003,.010,tint,3);
     }
     if (hand.gun > .1) {
       const start=j[tip('index')],d=unit(sub(start,j[base('index')]));
@@ -1378,50 +1399,181 @@ function cockpit() {
   return batches;
 }
 // The readout is rendered on a physical panel so both eyes see it at the correct depth.
-const display=document.createElement('canvas');display.width=768;display.height=176;const ink=display.getContext('2d'),tex=gl.createTexture(),tp=gl.createProgram();
+const display=document.createElement('canvas');display.width=1024;display.height=512;const ink=display.getContext('2d'),tex=gl.createTexture(),tp=gl.createProgram();
 for(let [k,src] of [[gl.VERTEX_SHADER,'attribute vec3 pos;attribute vec2 uv;uniform mat4 vp;varying vec2 v;void main(){v=uv;gl_Position=vp*vec4(pos,1.);}'],[gl.FRAGMENT_SHADER,'precision mediump float;varying vec2 v;uniform sampler2D tex;void main(){gl_FragColor=texture2D(tex,v);}']]){let s=gl.createShader(k);gl.shaderSource(s,src);gl.compileShader(s);gl.attachShader(tp,s)}gl.linkProgram(tp);
-const screenBuf=gl.createBuffer(),pa=gl.getAttribLocation(tp,'pos'),ua=gl.getAttribLocation(tp,'uv'),tm=gl.getUniformLocation(tp,'vp');gl.bindBuffer(gl.ARRAY_BUFFER,screenBuf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-.194,-.286,-.674,0,0,-.194,-.416,-.674,0,1,.194,-.416,-.674,1,1,-.194,-.286,-.674,0,0,.194,-.416,-.674,1,1,.194,-.286,-.674,1,0]),gl.STATIC_DRAW);
-let oldText='';
-function instrument(){
-  const count=enemies.filter(e=>e.hp>0).length;
-  const main=mode==='win'?'DISTRICT SECURED':mode==='lose'?'HULL DISABLED':threat||(msgUntil>t?msg:'CENTRAL AVENUE');
-  const line='HULL '+p.hp+'%   ALT '+Math.round(p.pos[1])+'m   CONTACTS '+count;
-  const help=mode!=='play'?(session?'PINCH BOTH ORBS TO REDEPLOY':'PRESS ENTER TO REDEPLOY'):
-    session?(hands.left.j||hands.right.j?(comfort?'L / DRIVE    R / SNAP TURN + LIFT':'L / DRIVE      R / STEER + LIFT'):'SHOW HANDS  /  PINCH ORBS TO PILOT'):'M-07   /   SUNDOWN PATROL';
-  const hash=main+line+help;
-  if(hash===oldText)return;
-  oldText=hash;
-  $('status').textContent=line+' · '+main;
-  const face=ink.createLinearGradient(0,0,0,176);
-  face.addColorStop(0,'#18282c');face.addColorStop(1,'#071317');
-  ink.fillStyle=face;ink.fillRect(0,0,768,176);
-  ink.textAlign='center';
-  ink.font='bold 27px monospace';
-  ink.fillStyle=threat?'#ffc070':'#dae8df';
-  ink.fillText(main,384,32);
-  ink.fillStyle='#4c7375';
-  ink.fillRect(14,46,740,2);
-  ink.fillRect(14,133,740,2);
-  const data=[['HULL',p.hp+'%'],['ALT',Math.round(p.pos[1])+' M'],['CONTACTS',String(count).padStart(2,'0')]];
-  for(const [i,[label,value]] of data.entries()){
-    const x=128+256*i;
-    ink.font='bold 22px monospace';ink.fillStyle='#8caeab';
-    ink.fillText(label,x,74);
-    ink.font='bold 43px monospace';ink.fillStyle=i===2?'#ffbe71':'#bcf4ec';
-    ink.fillText(value,x,119);
-    if(i<2){ink.fillStyle='#3b5659';ink.fillRect(x+127,55,2,70)}
-  }
-  ink.font='22px monospace';ink.fillStyle='#a1bcb8';ink.fillText(help,384,164);
-  ink.fillStyle='rgba(0,0,0,.13)';
-  for(let y=0;y<176;y+=3)ink.fillRect(0,y,768,1);
-  gl.bindTexture(gl.TEXTURE_2D,tex);
-  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
-  for(let wrap of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,wrap,gl.CLAMP_TO_EDGE);
-  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,display);
+// Draw all instruments into a single atlas at 10 Hz. The cockpit remains
+// locked to the seat and both eyes use the same readings each frame.
+const screenBuf=gl.createBuffer();
+const pa=gl.getAttribLocation(tp,'pos'),ua=gl.getAttribLocation(tp,'uv');
+const tm=gl.getUniformLocation(tp,'vp');
+gl.bindBuffer(gl.ARRAY_BUFFER,screenBuf);
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(glass),gl.STATIC_DRAW);
+gl.bindTexture(gl.TEXTURE_2D,tex);
+for(const key of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,key,gl.LINEAR);
+for(const key of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,key,gl.CLAMP_TO_EDGE);
+gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1024,512,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+const frost='#eaeaff', violet='#afa1ef', dim='#5b5786', mint='#89f4df', gold='#ffb783';
+function textAt(label,x,y,size,color=frost,align='center'){
+  ink.textAlign=align;
+  ink.textBaseline='middle';
+  ink.font='bold '+size+'px monospace';
+  ink.fillStyle=color;
+  ink.fillText(label,x,y);
 }
-function panelDraw(m){att.forEach(a=>gl.disableVertexAttribArray(a));gl.useProgram(tp);gl.bindTexture(gl.TEXTURE_2D,tex);gl.uniformMatrix4fv(tm,false,m);gl.bindBuffer(gl.ARRAY_BUFFER,screenBuf);for(let [i,n,k] of [[pa,3,0],[ua,2,12]]){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,n,gl.FLOAT,false,20,k)}gl.drawArrays(gl.TRIANGLES,0,6);gl.disableVertexAttribArray(pa);gl.disableVertexAttribArray(ua);gl.useProgram(program)}
-function render(projection,eyeView,worldBatch,cockpitBatch){let cm=mat(projection,eyeView),wm=mat(cm,mat(scale(1/9),inv(mat(trans(eyePos()),basis()))));gl.useProgram(program);gl.enable(gl.DEPTH_TEST);draw(city,wm,eyePos());
+function trace(points,color=dim,width=2,fill=false){
+  ink.beginPath();
+  for(let p of points)ink.lineTo(...p);
+  if(fill){
+    ink.closePath();ink.fillStyle=color;ink.fill();
+  }else{
+    ink.lineWidth=width;ink.strokeStyle=color;ink.stroke();
+  }
+}
+function arc(x,y,r,color,width=2,from=0,to=tau){
+  ink.beginPath();
+  ink.arc(x,y,r,from,to);
+  ink.strokeStyle=color;ink.lineWidth=width;ink.stroke();
+}
+function face(screen){
+  const [x,y,w,h]=screen.region;
+  ink.save();ink.translate(x,y);
+  ink.beginPath();ink.rect(0,0,w,h);ink.clip();
+  const bg=ink.createLinearGradient(0,0,w*.21,h);
+  bg.addColorStop(0,'#27233f');bg.addColorStop(.48,'#131126');bg.addColorStop(1,'#090c1b');
+  ink.fillStyle=bg;ink.fillRect(0,0,w,h);
+  for(const s of [-1,1]){
+    ink.save();if(s<0){ink.translate(w,0);ink.scale(-1,1)}
+    trace([[7,h-38],[7,44],[34,17],[w*.23,17],[w*.256,34]],dim,3);
+    trace([[14,h-60],[14,h-36],[42,h-8],[w*.28,h-8]],dim,2);
+    trace([[11,83],[11,52],[40,23],[72,23]],violet,3);
+    for(let i=0;i<4;i++)trace([[14,91+i*10],[22,84+i*10]],dim,3);
+    ink.restore();
+  }
+}
+function finishFace(screen){
+  const [, ,w,h]=screen.region;
+  ink.fillStyle='rgba(8,8,24,.12)';
+  for(let y=0;y<h;y+=4)ink.fillRect(0,y,w,1);
+  ink.restore();
+}
+function dial(cx,cy,r,fraction,color){
+  const start=pi*.78,span=pi*1.44;
+  arc(cx,cy,r,dim,5,start,start+span);
+  arc(cx,cy,r,color,6,start,start+span*clamp(fraction,0,1));
+  arc(cx,cy,r-12,'#454463',2,start,start+span);
+  for(let i=0;i<=32;i++){
+    const a=start+i*span/32;
+    const at=radius=>[cx+Math.cos(a)*radius,cy+Math.sin(a)*radius];
+    trace([at(r+6),at(r+(i%4===0?16:10))],i%4===0?violet:dim,2);
+  }
+}
+function paintRadar(contacts,heading){
+  const cx=320,cy=209,r=123;
+  ink.save();ink.translate(cx,cy);
+  // The pilot is at the origin. Arrowheads point ahead in seat coordinates.
+  for(const radius of [41,82,123])arc(0,0,radius,'#524e78',1.7);
+  for(let k=0;k<48;k++){
+    const a=k*tau/48;
+    const at=radius=>[radius*Math.sin(a),-radius*Math.cos(a)];
+    trace([at(k%6===0?0:r+4),at(r+(k%6===0?13:8))],k%6===0?'#74639a':'#4d4774',1.6);
+  }
+  for(let k=0;k<4;k++){
+    const a=heading+k*pi/2;
+    textAt('NESW'[k],Math.sin(a)*149,-Math.cos(a)*149,18,violet);
+  }
+  trace([[-11,-36],[0,-48],[11,-36]],mint,2);
+  trace([[0,-14],[-10,10],[0,5],[10,10]],mint,1,true);
+  function marker(position,missile=false,locking=false){
+    const [x,alt,z]=point(rot(-heading,'y'),sub(position,p.pos),0);
+    const range=Math.hypot(x,z);
+    const scale=r/Math.max(160,range);
+    ink.save();ink.translate(x*scale,z*scale);
+    const color=missile?'#fff3b9':locking?'#ff695f':gold;
+    if(missile)arc(0,0,6,color,4);
+    else if(alt>8)trace([[0,-9],[9,7],[-9,7]],color,1,true);
+    else if(alt< -8)trace([[0,9],[9,-7],[-9,-7]],color,1,true);
+    else trace([[0,-8],[-8,0],[0,8],[8,0]],color,1,true);
+    if(locking)arc(0,0,14,color,2.5);
+    ink.restore();
+  }
+  for(const enemy of contacts)marker(enemy.pos,false,enemy.lock>0);
+  for(const missile of missiles)marker(missile.pos,true);
+  ink.restore();
+}
+function paintCenter(contacts,main,hint){
+  face(monitors[0]);
+  const degrees=(Math.round(-p.yaw*180/pi)%360+360)%360;
+  textAt('HDG  '+String(degrees).padStart(3,'0')+'°',320,29,26);
+  textAt('M–07',89,48,19,violet);
+  textAt('160 M',551,48,19,violet);
+  for(const s of [-1,1]){
+    const x=320+s*215;
+    const path=[[41,69],[120,69],[171,124],[171,285],[131,329],[38,329]];
+    trace(path.map(([u,v])=>[s<0?u:640-u,v]),dim,3);
+    trace([[x-41,303],[x+41,303]],violet,2);
+  }
+  textAt('HULL',102,140,22,violet);
+  textAt(p.hp+'%',102,198,41,p.hp>30?mint:gold);
+  for(let i=0;i<10;i++){
+    ink.fillStyle=i*10<p.hp?(p.hp>30?mint:gold):dim;
+    ink.fillRect(45+i*11.7,239,8,17);
+  }
+  textAt('HOSTILE',538,140,21,violet);
+  textAt(String(contacts.length).padStart(2,'0'),538,198,44,gold);
+  const nearest=Math.min(...contacts.map(e=>len(sub(target(e),eyePos()))));
+  textAt(Number.isFinite(nearest)?Math.round(nearest)+' M':'CLEAR',538,248,22);
+  paintRadar(contacts,p.yaw);
+  const alert=threat&&mode==='play';
+  const inkColor=alert?'#ff8975':frost;
+  if(alert){ink.fillStyle='#712633';ink.fillRect(19,365,602,39)}
+  textAt(main,320,385,27,inkColor);
+  textAt(hint,320,421,19,violet);
+  finishFace(monitors[0]);
+}
+function paintAux(screen,title,value,unitText,fraction,color,caption){
+  face(screen);
+  textAt(title,188,24,21,violet);
+  dial(188,139,76,fraction,color);
+  textAt(value,188,130,45,color);
+  textAt(unitText,188,168,20);
+  textAt(caption,188,220,21,frost);
+  for(let k=0;k<2;k++)for(let j=0;j<9;j++){
+    ink.fillStyle=(8-j)/9<fraction?color:'#403960';
+    ink.fillRect(k?304:46,82+j*11,26,5);
+  }
+  finishFace(screen);
+}
+let lastRefresh=-1,lastAlert='';
+function instrument(){
+  const main=mode==='win'?'DISTRICT SECURED':mode==='lose'?'HULL DISABLED':threat||(msgUntil>t?msg:'CENTRAL AVENUE');
+  const key=main+p.hp+String(active)+String(!!session)+String(comfort)+String(!!(hands.left.j||hands.right.j));
+  if(key===lastAlert && t>=lastRefresh && (!active || t-lastRefresh<.10))return;
+  lastRefresh=t;lastAlert=key;
+  const contacts=enemies.filter(e=>e.hp>0);
+  const hint=mode!=='play'?(session?'PINCH BOTH ORBS TO REDEPLOY':'PRESS ENTER TO REDEPLOY'):
+    session?(hands.left.j||hands.right.j?(comfort?'L / DRIVE    R / SNAP TURN + LIFT':'L / DRIVE      R / STEER + LIFT'):'SHOW HANDS  /  PINCH ORBS TO PILOT'):'M-07   /   SUNDOWN PATROL';
+  const altitude=Math.round(p.pos[1]),speed=len(p.vel);
+  const charge=clamp(1-fireCD/.28,0,1);
+  const flight=p.pos[1]>ground()+.15;
+  const state=flight?(p.vel[1]>1?'CLIMB':p.vel[1]<-1?'DESCENT':'HOVER'):'GROUND';
+  const status='HULL '+p.hp+'%   ALT '+altitude+'m   CONTACTS '+contacts.length+' · '+main;
+  if($('status').textContent!==status)$('status').textContent=status;
+  paintCenter(contacts,main,hint);
+  paintAux(monitors[1],'FLIGHT',altitude,'M ALT',altitude/100,mint,state+'  '+Math.round(speed)+' M/S');
+  paintAux(monitors[2],'BEAM RIFLE',Math.round(charge*100)+'%','CHARGE',charge,charge===1?violet:gold,
+    missiles.length?'MISSILES  '+missiles.length:charge===1?'READY':'CHARGING');
+  gl.bindTexture(gl.TEXTURE_2D,tex);
+  gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,display);
+}
+function panelDraw(m){att.forEach(a=>gl.disableVertexAttribArray(a));gl.useProgram(tp);gl.bindTexture(gl.TEXTURE_2D,tex);gl.uniformMatrix4fv(tm,false,m);gl.bindBuffer(gl.ARRAY_BUFFER,screenBuf);for(let [i,n,k] of [[pa,3,0],[ua,2,12]]){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,n,gl.FLOAT,false,20,k)}gl.drawArrays(gl.TRIANGLES,0,glass.length/5);gl.disableVertexAttribArray(pa);gl.disableVertexAttribArray(ua);gl.useProgram(program)}
+function render(projection,eyeView,worldBatch,cockpitBatch){const viewProjection=mat(projection,eyeView);
+  const wm=mat(viewProjection,mat(scale(1/9),inv(mat(trans(eyePos()),basis()))));
+  // Head movement is fully tracked in stereo. On flat screens, the user
+  // pitches the aim with the cockpit anchored to the viewport.
+  const aspect=projection[5]/projection[0];
+  const setback=Math.max(.055,.84/aspect-.63);
+  const cm=session?viewProjection:mat(projection,trans([0,-setback*.33,-setback]));
+  gl.useProgram(program);gl.enable(gl.DEPTH_TEST);draw(city,wm,eyePos());
   drawDistricts(wm,eyePos());
   gl.uniform1f(passLoc,3);
   drawRobots(wm);
@@ -1431,9 +1583,9 @@ function render(projection,eyeView,worldBatch,cockpitBatch){let cm=mat(projectio
   gl.uniform1f(passLoc,2);
   const orientation=basis();
   gl.uniformMatrix3fv(seatLight,false,[...orientation.slice(0,3),...orientation.slice(4,7),...orientation.slice(8,11)]);
-  const localEye=point(inv(eyeView),[0,0,0]);
+  const localEye=session?point(inv(eyeView),[0,0,0]):[0,0,0];
   draw(shell,cm,localEye);
-  drawOrbs(cm);
+  drawOrbs(cm,localEye);
   for (const batch of cockpitBatch) draw(batch,cm,localEye);
   gl.uniform1f(passLoc,0);
   panelDraw(cm);
