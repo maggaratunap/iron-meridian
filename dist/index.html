@@ -21,4 +21,22 @@ button:hover{border-color:#d1ad73}button:active{background:#614c31}
   #actions{bottom:15px;right:14px;gap:3px}
   #pad{bottom:16px;left:14px;width:72px;height:72px}
 }
-</style></head><body><canvas id="view"></canvas><header><small>M-07 / SUNDOWN PATROL</small><h1>IRON MERIDIAN</h1></header><footer><button id="help">Controls</button><button id="enter">Enter VR</button></footer><div id="cross">+</div><div id="status"></div><div id="pad"><div id="knob"></div></div><div id="actions"><button data-key="KeyQ">↶ Roll L</button><button data-key="KeyR">Roll R ↷</button><button data-key="Space">Jump / lift</button><button data-key="KeyH">Hover</button><button data-key="KeyE">Punch</button><button data-key="KeyF">Beam</button></div><section id="panel" hidden><h2 id="title">Pilot controls</h2><p><b>Quest 3</b> · Sit facing forward and enter VR with hand tracking enabled. Pinch each orb, then move your hand from its grab position. Left moves and strafes. Right steers and changes altitude. Tilt your right wrist to bank.</p><p>Release either pinch to drive that arm. Make a fist and thrust to punch. Point your right index, extend your thumb and curl the other fingers to fire along your finger. A slow rising beep signals a lock. A rapid two-tone alarm means a missile is in flight.</p><p><b>Flat screen</b> · WASD or joystick to move. Drag or use arrows to look. F fires, E punches, H toggles hover, Space jumps or climbs, Q/R roll.</p><p id="note"></p><button id="close">Return to cockpit</button></section><script src="game.js?v=cf515f15de"></script></body></html>
+#panel{position:fixed;z-index:3;max-width:96vw;overscroll-behavior:contain}
+#panel h2{font-size:21px}
+#panel p{font-size:14px;margin:12px 0}
+#vrSettings{background:#0f2028;border:1px solid #455d65;border-radius:6px;padding:14px;margin:14px 0}
+#vrSettings label{display:flex;align-items:center;gap:8px;font-weight:600;font-size:15px}
+#vrSettings output{margin-left:auto;color:#ffcf8c;font:13px monospace}
+#vrSettings input{accent-color:#f0b76b;cursor:pointer}
+#heightControl{width:100%;height:30px;margin:5px 0 0}
+#motionControl{width:20px;height:20px;margin:0}
+#vrSettings p{font-size:14px;margin:6px 0 16px}
+#ends{display:flex;justify-content:space-between;color:#acbdc2;font:12px monospace}
+</style></head><body><canvas id="view"></canvas><header><small>M-07 / SUNDOWN PATROL</small><h1>IRON MERIDIAN</h1></header><footer><button id="help">Controls</button><button id="enter">Enter VR</button></footer><div id="cross">+</div><div id="status"></div><div id="pad"><div id="knob"></div></div><div id="actions"><button data-key="KeyQ">↶ Roll L</button><button data-key="KeyR">Roll R ↷</button><button data-key="Space">Jump / lift</button><button data-key="KeyH">Hover</button><button data-key="KeyE">Punch</button><button data-key="KeyF">Beam</button></div><section id="panel" hidden><h2 id="title">Pilot controls</h2><div id="vrSettings">
+<label><input type="checkbox" id="motionControl" checked>VR comfort mode</label>
+<p>Keep the horizon level, slow movement, and turn 20° at a time. Move the right orb sideways, then center it for another turn. Switch off for smooth turning and wrist banking.</p>
+<label for="heightControl">Orb height <output id="heightValue" for="heightControl">32 cm below eyes</output></label>
+<input type="range" id="heightControl" min="20" max="42" step="1" value="32" aria-label="Orb distance below eye level in centimeters">
+<div id="ends"><span>Higher</span><span>Lower</span></div>
+</div>
+<p><b>Quest 3</b> · Sit facing forward when entering VR. Pinch and move the left orb to move or strafe. Move the right orb sideways to turn and vertically to climb or descend.</p><p>Release either pinch to drive that arm. Make a fist and thrust to punch. Point your right index, extend your thumb and curl the other fingers to fire along your finger. A slow rising beep signals a lock. A rapid two-tone alarm means a missile is in flight.</p><p><b>Flat screen</b> · WASD or joystick to move. Drag or use arrows to look. F fires, E punches, H toggles hover, Space jumps or climbs, Q/R roll.</p><p id="note"></p><button id="close">Return to cockpit</button></section><script src="game.js?v=sundown2"></script></body></html>

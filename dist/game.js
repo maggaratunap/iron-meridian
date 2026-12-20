@@ -858,7 +858,7 @@ for(const block of blocks){
 bakeSun(city);
 for(let i=0;i<64;i++)for(let j=0;j<12;j++){let v=(i,j)=>[Math.cos(j*pi/12-pi/2)*Math.cos(i*tau/64),Math.sin(j*pi/12-pi/2),Math.cos(j*pi/12-pi/2)*Math.sin(i*tau/64)],a=v(i,j),b=v(i+1,j),c=v(i+1,j+1),d=v(i,j+1);for(let q of [a,b,c,a,c,d])mesh.push(...mul(q,650),...q,1,1,1,4)}const sky=upload(gl.STATIC_DRAW);
 // Relative to the seated eye position, in metres. Grabs and rendering share these centres.
-const homes = {left: [-.20, -.20, -.29], right: [.20, -.20, -.29]};
+const homes = {left: [-.20, -.32, -.29], right: [.20, -.32, -.29]};
 const sides = ['left', 'right'];
 // Each section describes a chamfered armor cross-section from bottom to top.
 // Shifting the centres makes the plates sweep around the frame.
@@ -931,10 +931,6 @@ for(let s of [-1,1]){
   plate(s*.53,-.58,-.13,.15,.16,.86,graphite);
   plate(s*.385,-.49,-.37,.28,.095,.32,gunmetal);
   for(let j=0;j<6;j++)box(s*.46,-.39,-.46+j*.034,.06,.012,.017,j<2?safety:'537286',1);
-  let root=[s*.27,-.40,-.32],orb=homes[s<0?'left':'right'];
-  rod(root,mix(root,orb,.79),.028,graphite,1,.014);
-  collar(root,orb,.23,.044,.036,gunmetal);
-  collar(root,orb,.58,.017,.021,piston);
   // Two raised dash pods with toggles and guarded indicator lamps.
   plate(s*.301,-.459,-.785,.18,.169,.18,graphite);
   for(let j=0;j<6;j++){
@@ -983,7 +979,53 @@ function orbModel(accent){
   return upload(gl.STATIC_DRAW);
 }
 const spheres=[orbModel('6af6d2'),orbModel('6ac6ff'),orbModel('ffc060')];
+// The controls and their pinch targets share the same seated reference.
+const heightControl = $('heightControl');
+const motionControl = $('motionControl');
+const preferenceKey = 'iron-meridian.vr-comfort.v1';
+let comfort = true;
+let mounts;
+
+function positionOrbs(cmBelowEyes) {
+  for (const side of sides) {
+    const orb = homes[side];
+    orb[1] = -cmBelowEyes / 100;
+    const root = [side === 'left' ? -.30 : .30, -.45, -.32];
+    const joint = mix(root, orb, 1 - .032 / len(sub(orb, root)));
+    rod(root, joint, .025, graphite, 1, .014);
+    collar(root, joint, .24, .029, .030, gunmetal);
+    collar(root, joint, .74, .014, .020, piston);
+  }
+  if (mounts) gl.deleteBuffer(mounts[0]);
+  mounts = upload(gl.STATIC_DRAW);
+  $('heightValue').textContent = cmBelowEyes + ' cm below eyes';
+}
+
+function configureVR() {
+  let settings;
+  try { settings = JSON.parse(localStorage.getItem(preferenceKey)); } catch {}
+  const height = settings?.height;
+  heightControl.value = Number.isInteger(height) && height >= 20 && height <= 42 ? height : 32;
+  comfort = settings?.comfort !== false;
+  motionControl.checked = comfort;
+  positionOrbs(Number(heightControl.value));
+  function save() {
+    const value = {height:Number(heightControl.value), comfort};
+    try { localStorage.setItem(preferenceKey, JSON.stringify(value)); } catch {}
+  }
+  heightControl.oninput = () => {
+    positionOrbs(Number(heightControl.value));
+    save();
+  };
+  motionControl.onchange = () => {
+    comfort = motionControl.checked;
+    save();
+  };
+}
+configureVR();
+
 function drawOrbs(cm){
+  draw(mounts,cm,[0,0,0]);
   for(let [index,s] of sides.entries()){
     const hand=hands[s],offset=hand.held?mul(hand.disp,.35):[0,0,0];
     const pos=add(homes[s],offset),model=mat(trans(pos),rot(hand.tilt,'z'));
@@ -993,7 +1035,7 @@ function drawOrbs(cm){
 let audio;function wake(){try{audio||=new AudioContext();audio.resume().catch(()=>{})}catch{}}
 function beep(f,end,dur=.12,delay=0,vol=.065){if(!audio||audio.state!=='running')return;let o=audio.createOscillator(),g=audio.createGain(),now=audio.currentTime+delay;o.frequency.setValueAtTime(f,now);o.frequency.exponentialRampToValueAtTime(end,now+dur);g.gain.setValueAtTime(.0001,now);g.gain.exponentialRampToValueAtTime(vol,now+.012);g.gain.exponentialRampToValueAtTime(.0001,now+dur);o.connect(g);g.connect(audio.destination);o.start(now);o.stop(now+dur+.01)}
 let p,enemies,missiles,beams,t,active,mode,fireCD,meleeCD,alertClock,threat,flatHover,rollTimer,rollSide,flatPunch,msg='',msgUntil=0,keys={},stick=[0,0],drag=null,session=null,ref=null,layer=null,seat=null,last=0,calibrated=false,paused=false;
-function freshHand(){return {held:false,j:null,disp:[0,0,0],tilt:0,gun:0,prev:null,resetPinch:false,prevArm:null}}
+function freshHand(){return {held:false,turnLatched:false,j:null,disp:[0,0,0],tilt:0,gun:0,prev:null,resetPinch:false,prevArm:null}}
 let hands={left:freshHand(),right:freshHand()};
 function release(){hands={left:freshHand(),right:freshHand()};keys={};stick=[0,0];drag=null;$('knob').style.transform=''}
 function reset(){p={pos:[0,0,36],vel:[0,0,0],yaw:0,pitch:0,bank:0,hp:100};enemies=[[0,-12,0],[2,-72,30],[64,-55,0],[-64,-3,0],[2,-138,50],[-63,-125,36]].map(([x,z,y],i)=>({pos:[x,y,z],home:y,hp:3,cd:3+i,lock:0,id:i}));missiles=[];beams=[];t=0;active=false;mode='play';fireCD=0;meleeCD={left:0,right:0};threat='';alertClock=0;flatHover=false;rollTimer=flatPunch=0;rollSide=1;msgUntil=0;release()}
@@ -1038,15 +1080,79 @@ h.gun=fingerGun?h.gun+dt:0;if(h.gun>.13){active=true;let d=unit(sub(j[tip('index
 for(let s of sides)if(!seen.has(s)){hands[s]=freshHand();hands[s].resetPinch=true}}
 function armEnd(s){let h=hands[s],k=s==='left'?-1:1;if(!session||!h.j||h.held)return [k*.445,-.282,-.80-(s==='left'?flatPunch:0)];let j=h.j;return add([k*.51,-.30,-.73],mul(sub(j[base('middle')],[k*.24,-.20,-.34]),1.8))}
 function handMelee(dt){for(let s of sides){let h=hands[s];if(!h.j||h.held){h.prevArm=null;continue}let end=world(armEnd(s)),closed=['index','middle','ring'].every(f=>straight(h.j,f)<.55);if(h.prevArm&&closed&&len(sub(end,h.prevArm))<3&&len(sub(end,h.prevArm))/dt>5){active=true;melee(s,h.prevArm,end)}h.prevArm=end}}
-function controlAxis(n){return Math.sign(n)*clamp((Math.abs(n)-.014)/.09,0,1)}
+function controlAxis(n) {
+  if (!comfort) return Math.sign(n) * clamp((Math.abs(n)-.014)/.09, 0, 1);
+  // Ignore small grip changes and ease into motion near the center.
+  const u = clamp((Math.abs(n)-.025)/.09, 0, 1);
+  return Math.sign(n) * u * u * (3 - 2*u);
+}
+function stabilizeSeat() {
+  p.bank = 0;
+  p.vel = [0,0,0];
+  rollTimer = 0;
+}
+function updateHeading(right,dt) {
+  if (session && comfort) {
+    p.bank = 0;
+    const x = right.disp[0];
+    if (!right.held || Math.abs(x) < .028) right.turnLatched = false;
+    if (right.held && !right.turnLatched && Math.abs(x) >= .065) {
+      p.yaw -= Math.sign(x) * 20 * pi / 180;
+      right.turnLatched = true;
+      // A heading change alone must never generate a punch.
+      for (const side of sides) hands[side].prevArm = null;
+    }
+    return;
+  }
+  const turn = session ? controlAxis(right.disp[0]) : Number(!!keys.ArrowRight)-Number(!!keys.ArrowLeft);
+  p.yaw -= turn*1.45*dt;
+  if (!session) {
+    const pitch = Number(!!keys.ArrowUp)-Number(!!keys.ArrowDown);
+    p.pitch = clamp(p.pitch + dt*pitch,-1.15,1.15);
+    if (rollTimer>0 && p.airRoll) {
+      const q = 1-rollTimer/.68;
+      p.bank = rollSide*tau*q*q*(3-2*q);
+      return;
+    }
+  }
+  const desiredBank = session ? right.tilt*.68 : rollSide*Math.sin(pi*rollTimer/.68)*.70;
+  p.bank = Math.atan2(Math.sin(p.bank),Math.cos(p.bank));
+  p.bank += (desiredBank-p.bank)*(1-Math.exp(-7*dt));
+}
+function movePilot(dt) {
+  const left = hands.left, right = hands.right;
+  const gentle = session && comfort;
+  const strafe = session ? controlAxis(left.disp[0]) : stick[0]+Number(!!keys.KeyD)-Number(!!keys.KeyA);
+  const forward = session ? -controlAxis(left.disp[2]) : stick[1]+Number(!!keys.KeyW)-Number(!!keys.KeyS);
+  updateHeading(right,dt);
+  const heading = rot(p.yaw,'y');
+  const v = point(heading,[strafe,0,-forward],0);
+  const speed = (gentle ? 10 : 19) / Math.max(1,len(v));
+  const moving = Math.abs(strafe)+Math.abs(forward)>.01;
+  // Leave a short glide for a moving punch. Cancel drift if tracking drops.
+  const response = gentle ? (moving ? 2.6 : 7) : (moving ? 2.7 : 1.05);
+  for (const i of [0,2]) {
+    let want = v[i]*speed;
+    if (!session && rollTimer>0) want += point(heading,[-rollSide*24,0,0],0)[i];
+    p.vel[i] += (want-p.vel[i])*(1-Math.exp(-response*dt));
+    if (gentle && (!left.j || (!moving && Math.abs(p.vel[i])<.035))) p.vel[i]=0;
+    const next = p.pos.slice();
+    next[i] = clamp(next[i]+p.vel[i]*dt,-194,194);
+    if (!blocked(next,1.2)) p.pos=next;
+    else p.vel[i]=0;
+  }
+  const floor = ground();
+  if (session || flatHover) {
+    const climb = session ? controlAxis(right.disp[1]) : Number(!!keys.Space);
+    const verticalResponse = gentle && !climb ? 8 : 3.1;
+    p.vel[1] += (climb*(gentle ? 6 : 15)-p.vel[1])*(1-Math.exp(-verticalResponse*dt));
+    if (gentle && (!right.j || (!climb && Math.abs(p.vel[1])<.035))) p.vel[1]=0;
+  } else p.vel[1]-=30*dt;
+  p.pos[1] = clamp(p.pos[1]+p.vel[1]*dt,floor,100);
+  if ((p.pos[1]===floor && p.vel[1]<0) || (p.pos[1]===100 && p.vel[1]>0)) p.vel[1]=0;
+}
 function tick(dt){if(paused||mode!=='play')return;t+=dt;fireCD-=dt;for(let s of sides)meleeCD[s]-=dt;flatPunch=Math.max(0,flatPunch-dt*1.5);rollTimer=Math.max(0,rollTimer-dt);
-let l=hands.left,r=hands.right,strafe=session?controlAxis(l.disp[0]):stick[0]+(+!!keys.KeyD)-(+!!keys.KeyA),forward=session?-controlAxis(l.disp[2]):stick[1]+(+!!keys.KeyW)-(+!!keys.KeyS);
-let turn=session?controlAxis(r.disp[0]):(+!!keys.ArrowRight)-(+!!keys.ArrowLeft);p.yaw-=turn*1.45*dt;if(!session)p.pitch=clamp(p.pitch+dt*((+!!keys.ArrowUp)-(+!!keys.ArrowDown)),-1.15,1.15);
-let desiredBank=session?r.tilt*.68:rollTimer>0?rollSide*Math.sin(pi*rollTimer/.68)*.70:0;if(!session&&rollTimer>0&&p.airRoll){let q=1-rollTimer/.68;p.bank=rollSide*tau*q*q*(3-2*q)}else{p.bank=Math.atan2(Math.sin(p.bank),Math.cos(p.bank));p.bank+=(desiredBank-p.bank)*(1-Math.exp(-7*dt))}
-let v=point(rot(p.yaw,'y'),[strafe,0,-forward],0),speed=19/Math.max(1,len(v)),input=Math.abs(strafe)+Math.abs(forward)>.01;
-for(let i of [0,2]){let want=v[i]*speed;if(!session&&rollTimer>0)want+=point(rot(p.yaw,'y'),[-rollSide*24,0,0],0)[i];p.vel[i]+=(want-p.vel[i])*(1-Math.exp(-(input?2.7:1.05)*dt));let next=p.pos.slice();next[i]=clamp(next[i]+p.vel[i]*dt,-194,194);if(!blocked(next,1.2))p.pos=next;else p.vel[i]=0}
-let min=ground();if(session||flatHover){let climb=session?controlAxis(r.disp[1]):keys.Space?1:0;p.vel[1]+=(climb*15-p.vel[1])*(1-Math.exp(-3.1*dt))}else p.vel[1]-=30*dt;
-p.pos[1]=clamp(p.pos[1]+p.vel[1]*dt,min,100);if(p.pos[1]===min&&p.vel[1]<0)p.vel[1]=0;
+movePilot(dt);
 if(session)handMelee(dt);else if(keys.KeyF)shoot(eyePos(),point(mat(rot(p.yaw,'y'),rot(p.pitch,'x')),[0,0,-1],0));
 beams=beams.filter(b=>(b.life-=dt)>0);
 if(!active)return;let locking=false;for(let e of enemies){if(e.hp<=0)continue;if(e.home)e.pos[1]=e.home+Math.sin(t+e.id)*1.8;let delta=sub(p.pos,e.pos),horizontal=unit([delta[0],0,delta[2]]);if(len(delta)>(e.home?34:8)){let next=add(e.pos,mul(horizontal,dt*(e.home?3:2.6)));if(!blocked(next,2))e.pos=next}
@@ -1187,9 +1293,9 @@ for(let m of missiles){
   rod(tail,along(-2.94),.18,'ff9a48',3,.02);
 }
 return dynamicBatch(dyn)}
-function gauntlet(s){
-  const k=s==='left'?-1:1,h=hands[s],free=h.j&&!h.held;
-  const root=[k*.68,-.48,-.52],b=armEnd(s),elbow=add(mix(root,b,.32),[k*.08,-.019,.026]);
+function gauntlet(s,rest=false){
+  const k=s==='left'?-1:1,h=hands[s],free=!rest&&h.j&&!h.held;
+  const root=[k*.68,-.48,-.52],b=rest?[k*.445,-.282,-.80]:armEnd(s),elbow=add(mix(root,b,.32),[k*.08,-.019,.026]);
   rod(root,elbow,.106,graphite,1,.086,8);
   rod(elbow,b,.093,gunmetal,1,.065,10);
   collar(elbow,b,.22,.083,.106,'607685');
@@ -1237,20 +1343,40 @@ function gauntlet(s){
     plate(end[0]-k*.086,end[1]-.008,end[2]+.01,.05,.065,.089,piston);
   }
 }
-let restingArms;
-function cockpit(){
-  if(!hands.left.j&&!hands.right.j&&!flatPunch){
-    if(!restingArms){
-      for(let side of sides)gauntlet(side);
-      restingArms=upload(gl.STATIC_DRAW);
+// Reuse the rigid arm mesh on each side while piloting. Only tracked
+// joints and free arms need new geometry for each stereo frame.
+const restingArms = {};
+function cockpit() {
+  const batches = [];
+  for (const side of sides) {
+    if (!restingArms[side]) {
+      gauntlet(side,true);
+      restingArms[side] = upload(gl.STATIC_DRAW);
     }
-    return restingArms;
   }
-  for(let s of sides){
-    const h=hands[s];
-    gauntlet(s);
-if(h.j){let j=h.j;for(let f of ['thumb','index','middle','ring','pinky']){let a=j[f==='thumb'?'thumb-phalanx-proximal':base(f)],b=j[f==='thumb'?'thumb-phalanx-distal':mid(f)],c=j[tip(f)],col=h.held?'ffd499':'9ad7d0';rod(j.wrist,a,.006,col,3,.005,4);rod(a,b,.006,col,3,.005,4);rod(b,c,.005,col,3,.003,4)}if(h.gun>.1){let start=j[tip('index')],d=unit(sub(start,j[base('index')]));rod(start,add(start,mul(d,1.7)),.0017,'aeffda',3,.001,4)}}}
-return dynamicBatch(cab)}
+  for (const side of sides) {
+    const hand = hands[side];
+    const punching = side === 'left' && flatPunch > 0;
+    if (punching || (hand.j && !hand.held)) gauntlet(side);
+    else batches.push(restingArms[side]);
+    if (!hand.j) continue;
+    const j = hand.j;
+    const tint = hand.held ? 'ffd499' : '9ad7d0';
+    for (const f of ['thumb','index','middle','ring','pinky']) {
+      const a = j[f==='thumb' ? 'thumb-phalanx-proximal' : base(f)];
+      const b = j[f==='thumb' ? 'thumb-phalanx-distal' : mid(f)];
+      rod(j.wrist,a,.006,tint,3,.005,4);
+      rod(a,b,.006,tint,3,.005,4);
+      rod(b,j[tip(f)],.005,tint,3,.003,4);
+    }
+    if (hand.gun > .1) {
+      const start=j[tip('index')],d=unit(sub(start,j[base('index')]));
+      rod(start,add(start,mul(d,1.7)),.0017,'aeffda',3,.001,4);
+    }
+  }
+  if (mesh.length) batches.push(dynamicBatch(cab));
+  return batches;
+}
 // The readout is rendered on a physical panel so both eyes see it at the correct depth.
 const display=document.createElement('canvas');display.width=768;display.height=176;const ink=display.getContext('2d'),tex=gl.createTexture(),tp=gl.createProgram();
 for(let [k,src] of [[gl.VERTEX_SHADER,'attribute vec3 pos;attribute vec2 uv;uniform mat4 vp;varying vec2 v;void main(){v=uv;gl_Position=vp*vec4(pos,1.);}'],[gl.FRAGMENT_SHADER,'precision mediump float;varying vec2 v;uniform sampler2D tex;void main(){gl_FragColor=texture2D(tex,v);}']]){let s=gl.createShader(k);gl.shaderSource(s,src);gl.compileShader(s);gl.attachShader(tp,s)}gl.linkProgram(tp);
@@ -1261,7 +1387,7 @@ function instrument(){
   const main=mode==='win'?'DISTRICT SECURED':mode==='lose'?'HULL DISABLED':threat||(msgUntil>t?msg:'CENTRAL AVENUE');
   const line='HULL '+p.hp+'%   ALT '+Math.round(p.pos[1])+'m   CONTACTS '+count;
   const help=mode!=='play'?(session?'PINCH BOTH ORBS TO REDEPLOY':'PRESS ENTER TO REDEPLOY'):
-    session?(hands.left.j||hands.right.j?'L / DRIVE      R / STEER + LIFT':'SHOW HANDS  /  PINCH ORBS TO PILOT'):'M-07   /   SUNDOWN PATROL';
+    session?(hands.left.j||hands.right.j?(comfort?'L / DRIVE    R / SNAP TURN + LIFT':'L / DRIVE      R / STEER + LIFT'):'SHOW HANDS  /  PINCH ORBS TO PILOT'):'M-07   /   SUNDOWN PATROL';
   const hash=main+line+help;
   if(hash===oldText)return;
   oldText=hash;
@@ -1308,7 +1434,7 @@ function render(projection,eyeView,worldBatch,cockpitBatch){let cm=mat(projectio
   const localEye=point(inv(eyeView),[0,0,0]);
   draw(shell,cm,localEye);
   drawOrbs(cm);
-  draw(cockpitBatch,cm,localEye);
+  for (const batch of cockpitBatch) draw(batch,cm,localEye);
   gl.uniform1f(passLoc,0);
   panelDraw(cm);
   gl.depthMask(false);
@@ -1317,12 +1443,12 @@ function render(projection,eyeView,worldBatch,cockpitBatch){let cm=mat(projectio
 }
 function perspective(aspect){let f=1.48;return [f/aspect,0,0,0,0,f,0,0,0,0,-1.0002,-1,0,0,-.026,0]}
 function flatFrame(now){requestAnimationFrame(flatFrame);if(session)return;document.body.classList.toggle("looking",Math.abs(p.pitch)>.05);let dt=clamp((now-last)/1000,.001,.045);last=now;tick(dt);let d=Math.min(devicePixelRatio||1,1.4),w=Math.max(1,Math.round(canvas.clientWidth*d)),h=Math.max(1,Math.round(canvas.clientHeight*d));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,w,h);gl.clear(gl.DEPTH_BUFFER_BIT);instrument();render(perspective(w/h),rot(-p.pitch,'x'),movingWorld(),cockpit())}
-let restarting=false;function xrFrame(now,frame){let s=frame.session;if(s!==session)return;s.requestAnimationFrame(xrFrame);let dt=clamp((now-last)/1000,.001,.04);last=now;let pose=frame.getViewerPose(ref);if(!pose||s.visibilityState!=='visible'){release();return}if(!calibrated){let m=pose.transform.matrix;seat=mat(trans([m[12],m[13],m[14]]),rot(Math.atan2(m[8],m[10]),'y'));calibrated=true}
+let restarting=false;function xrFrame(now,frame){let s=frame.session;if(s!==session)return;s.requestAnimationFrame(xrFrame);let dt=clamp((now-last)/1000,.001,.04);last=now;let pose=frame.getViewerPose(ref);if(!pose||s.visibilityState!=='visible'){release();stabilizeSeat();return}if(!calibrated){let m=pose.transform.matrix;seat=mat(trans([m[12],m[13],m[14]]),rot(Math.atan2(m[8],m[10]),'y'));calibrated=true}
 readHands(frame,dt);if(mode!=='play'&&hands.left.held&&hands.right.held&&!restarting){reset();restarting=true}else if(!hands.left.held&&!hands.right.held)restarting=false;tick(dt);gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);gl.clear(gl.DEPTH_BUFFER_BIT);instrument();let worldBatch=movingWorld(),cockpitBatch=cockpit();for(let v of pose.views){let r=layer.getViewport(v);gl.viewport(r.x,r.y,r.width,r.height);render(v.projectionMatrix,mat(v.transform.inverse.matrix,seat),worldBatch,cockpitBatch)}}
-async function enter(){wake();if(session)return;$('enter').disabled=true;let s;try{if(!navigator.xr||!await navigator.xr.isSessionSupported('immersive-vr'))throw Error('Open this link directly in Meta Quest Browser on your headset to enter immersive VR.');s=await navigator.xr.requestSession('immersive-vr',{requiredFeatures:['hand-tracking'],optionalFeatures:['local-floor']});await gl.makeXRCompatible();layer=new XRWebGLLayer(s,gl,{alpha:false,framebufferScaleFactor:.86});s.updateRenderState({baseLayer:layer,depthNear:.025,depthFar:130});ref=await s.requestReferenceSpace('local');ref.onreset=()=>{calibrated=false;release()};session=s;seat=null;calibrated=false;paused=false;release();$('panel').hidden=true;last=performance.now();s.addEventListener('end',()=>{session=null;ref=seat=layer=null;release();paused=true;explain('VR session ended. Return to the cockpit or enter VR again.');last=performance.now()},{once:true});s.requestAnimationFrame(xrFrame)}catch(e){if(s&&s!==session)await s.end().catch(()=>{});explain(e.name==='NotSupportedError'?'Hand tracking is required. Enable it in Quest settings, put the controllers down, and try again.':e.message)}finally{$('enter').disabled=false}}
+async function enter(){wake();if(session)return;$('enter').disabled=true;let s;try{if(!navigator.xr||!await navigator.xr.isSessionSupported('immersive-vr'))throw Error('Open this link directly in Meta Quest Browser on your headset to enter immersive VR.');s=await navigator.xr.requestSession('immersive-vr',{requiredFeatures:['hand-tracking'],optionalFeatures:['local-floor']});await gl.makeXRCompatible();layer=new XRWebGLLayer(s,gl,{alpha:false,framebufferScaleFactor:.86});s.updateRenderState({baseLayer:layer,depthNear:.025,depthFar:130});ref=await s.requestReferenceSpace('local');ref.onreset=()=>{calibrated=false;release();stabilizeSeat()};session=s;stabilizeSeat();seat=null;calibrated=false;paused=false;release();$('panel').hidden=true;last=performance.now();s.addEventListener('end',()=>{session=null;ref=seat=layer=null;release();paused=true;explain('VR session ended. Return to the cockpit or enter VR again.');last=performance.now()},{once:true});s.requestAnimationFrame(xrFrame)}catch(e){if(s&&s!==session)await s.end().catch(()=>{});explain(e.name==='NotSupportedError'?'Hand tracking is required. Enable it in Quest settings, put the controllers down, and try again.':e.message)}finally{$('enter').disabled=false}}
 $('enter').onclick=enter;$('help').onclick=()=>{paused=true;release();explain('')};$('close').onclick=()=>{paused=false;$('panel').hidden=true;wake();if(mode!=='play')reset()};
 function key(k,on){if(session||paused)return;if(on){active=true;wake();if(!keys[k]){if(k==='KeyH')flatHover=!flatHover;if(k==='Space'&&!flatHover&&p.pos[1]<=ground()+.12)p.vel[1]=19;if(k==='KeyQ'||k==='KeyR'){p.airRoll=flatHover||p.pos[1]>ground()+.8;rollTimer=.68;rollSide=k==='KeyQ'?1:-1}if(k==='KeyE'&&flatPunch<=0){flatPunch=.6;melee('left',world([-.22,-.1,-.3]),world([-.15,-.12,-1.6]))}if(k==='Enter'&&mode!=='play')reset()}}keys[k]=on}
-onkeydown=e=>{if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code))e.preventDefault();if(!e.repeat)key(e.code,true)};onkeyup=e=>key(e.code,false);onblur=()=>{if(!session)release()};
+onkeydown=e=>{if(paused)return;if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code))e.preventDefault();if(!e.repeat)key(e.code,true)};onkeyup=e=>key(e.code,false);onblur=()=>{if(!session)release()};
 document.querySelectorAll('[data-key]').forEach(b=>{b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);key(b.dataset.key,true)};b.onlostpointercapture=()=>key(b.dataset.key,false)});
 let joyId=null;function joystick(e){let r=$('pad').getBoundingClientRect(),s=r.width*.34,x=(e.clientX-r.left-r.width/2)/s,y=(e.clientY-r.top-r.height/2)/s,n=Math.max(1,Math.hypot(x,y));stick=[x/n,-y/n];$('knob').style.transform='translate('+stick[0]*s+'px,'+-stick[1]*s+'px)'}
 $('pad').onpointerdown=e=>{active=true;wake();joyId=e.pointerId;$('pad').setPointerCapture(joyId);joystick(e)};$('pad').onpointermove=e=>{if(e.pointerId===joyId)joystick(e)};$('pad').onlostpointercapture=()=>{joyId=null;stick=[0,0];$('knob').style.transform=''};
