@@ -904,7 +904,7 @@ function makeMonitor({center,width,height,yaw,pitch,region}){
   const first=mesh.length;
   const halfW=width/2,halfH=height/2;
   const [u,v,du,dv]=region;
-  const caseColor='696768';
+  const caseColor='acb0be';
   plate(0,-halfH-.025,-.04,width+.048,height+.05,.064,caseColor);
   plate(0,-halfH-.010,-.013,width+.020,height+.020,.018,'17171e');
   for(const side of [-1,1]){
@@ -923,6 +923,9 @@ function makeMonitor({center,width,height,yaw,pitch,region}){
     const hinge=[side*(halfW+.023),-halfH*.61,-.033];
     rod(hinge,add(hinge,[side*.014,0,0]),.021,gunmetal,1,.021,12);
   }
+  for (const side of [-1,1]) {
+    box(side*(halfW+.014),halfH*.28,.007,.004,height*.155,.003,'aca0ff',3);
+  }
   box(0,-halfH-.018,.009,width*.21,.004,.006,yaw===0?'ef6e52':'9e9add',3);
   for(let k=first;k<mesh.length;k+=10){
     const xyz=point(pose,mesh.slice(k,k+3));
@@ -938,32 +941,82 @@ function makeMonitor({center,width,height,yaw,pitch,region}){
   }
 }
 for(const screen of monitors)makeMonitor(screen);
-plate(0,-.82,-.78,.136,.344,.114,graphite);
-plate(0,-.56,-.791,.109,.058,.06,gunmetal);
-for(const side of [-1,1]){
-  // Pivoting monitor struts, exposed cable runs and low control housings.
-  const base=[side*.342,-.595,-.493],joint=[side*.389,-.469,-.755];
-  rod(base,joint,.036,'4c5059',1,.026,8);
-  collar(base,joint,.61,.092,.039,graphite);
-  rod([side*.11,-.54,-.79],joint,.023,'575964',1,.026,8);
-  for(let i=0;i<3;i++){
-    const off=[side*(.019+i*.012),-.023,.002];
-    rod(add(base,off),add(joint,off),.006,i===1?'6b5540':graphite,1);
+// Open suspension pod. The rails turn up on either side of the pilot,
+// leaving a clear sightline between the console, footrests and seat.
+const porcelain='bec4cb', carbon='1b202c', alloy='515666', trim='9d92ef';
+function ribbon(curve,from,to,width,depth,paint,style=1,segments=14){
+  let previous;
+  for(let i=0;i<=segments;i++){
+    const t=from+(to-from)*i/segments;
+    const center=curve(t);
+    const tangent=unit(sub(curve(t+.001),curve(t-.001)));
+    const lateral=mul(unit(cross(tangent,[0,1,0])),width/2);
+    const up=mul(unit(cross(lateral,tangent)),depth/2);
+    const ring=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([a,b])=>add(center,add(mul(lateral,a),mul(up,b))));
+    if(previous){
+      for(let j=0;j<4;j++){
+        const k=(j+1)%4;
+        quad(previous[j],ring[j],ring[k],previous[k],paint,style);
+      }
+    }else quad(...ring,paint,style);
+    previous=ring;
   }
-  plate(side*.337,-.59,-.244,.173,.128,.49,gunmetal);
-  plate(side*.328,-.471,-.26,.15,.023,.371,graphite);
-  for(let i=0;i<5;i++){
-    box(side*.363,-.446,-.38+i*.025,.037,.014,.018,'535560',1);
-    box(side*.363,-.432,-.38+i*.025,.019,.002,.007,i===0?'e6aa54':'8787bb',3);
-  }
-  rod([side*.255,-.66,.085],[side*.345,-.55,-.398],.054,graphite,1);
-  plate(side*.122,-.78,-.61,.158,.07,.287,gunmetal);
-  for(let k=0;k<5;k++)box(side*.122,-.706,-.688+k*.041,.13,.008,.012,graphite);
+  quad(...previous.reverse(),paint,style);
 }
-plate(0,-.84,-.145,.56,.062,1.22,graphite);
-plate(0,-.64,.20,.48,.14,.46,gunmetal);
-plate(0,-.58,.39,.48,.65,.09,'384951');
+for(const side of [-1,1]){
+  // One curved spar supports each wing display. The illuminated strip
+  // follows the inner edge, clear of the instrument faces.
+  const rail=t=>[
+    side*(.38+.25*Math.sin(t*pi*.81)-.19*t),
+    -.49-.125*Math.sin(pi*t)+.045*t,
+    -.775+1.01*t
+  ];
+  ribbon(rail,0,1,.067,.078,carbon);
+  for(let k=0;k<5;k++){
+    const panel=t=>add(rail(t),[side*.009,.041,0]);
+    ribbon(panel,k/5+.006,(k+1)/5-.006,.065,.016,porcelain,1,6);
+  }
+  ribbon(t=>add(rail(t),[-side*.029,.04,0]),.015,.97,.009,.011,trim,3);
+  const hinge=rail(0);
+  rod(hinge,[side*.38,-.419,-.79],.022,alloy,1,.025,10);
+  rod([side*.23,-.417,-.819],[side*.297,-.405,-.808],.021,alloy,1,.021,10);
+  // A lateral joint runs from the outer rail to the adjustable grip.
+  rod(rail(.48),[side*.323,-.497,-.305],.035,alloy,1,.046,10);
+  plate(side*.331,-.546,-.225,.138,.096,.394,carbon);
+  plate(side*.331,-.457,-.254,.128,.018,.31,porcelain);
+  plate(side*.309,-.446,-.319,.087,.016,.118,graphite);
+  for(let k=0;k<4;k++){
+    box(side*.34,-.438,-.236+k*.031,.062,.012,.021,alloy,1);
+    box(side*.34,-.425,-.236+k*.031,.026,.002,.008,k===0?'fca55b':trim,3);
+  }
+  // Split foot pedals float on two slim articulated links.
+  const heel=[side*.139,-.783,-.508],toe=[side*.16,-.688,-.667];
+  const knee=[side*.168,-.734,-.27];
+  rod([side*.194,-.655,.064],knee,.024,carbon,1,.029,8);
+  rod(knee,heel,.019,alloy,1,.025,8);
+  collar(knee,heel,.52,.073,.021,piston);
+  rod(add(heel,[-.065,0,0]),add(heel,[.065,0,0]),.021,gunmetal,1,.021,10);
+  ribbon(t=>mix(heel,toe,t),0,1,.137,.023,alloy,1,1);
+  for(let k=1;k<7;k++){
+    const tread=add(mix(heel,toe,k/7),[0,.012,.006]);
+    rod(add(tread,[-.056,0,0]),add(tread,[.056,0,0]),.006,carbon,1,.006,6);
+  }
+}
 const shell=upload(gl.STATIC_DRAW);
+
+// The aft bucket is only visible when looking around inside the headset.
+armor(carbon,[[0,-.717,.067,.344,.31],[0,-.648,.059,.471,.436],[0,-.574,.045,.479,.453]],.24);
+plate(0,-.59,.037,.393,.059,.378,'383742');
+armor(alloy,[[0,-.66,.232,.443,.125],[0,-.194,.263,.475,.114],[0,.146,.303,.295,.09]]);
+plate(0,-.205,.215,.251,.314,.088,'31313d');
+for(const side of [-1,1]){
+  const back=t=>[side*(.195+.094*Math.sin(t*pi)), -.634+.717*t, .175+.081*t];
+  ribbon(back,0,1,.068,.073,porcelain);
+  ribbon(t=>add(back(t),[0,0,-.044]),.04,.94,.011,.014,trim,3);
+  rod([side*.22,-.612,.12],[side*.34,-.454,.235],.04,carbon,1,.05,10);
+  for(let k=0;k<4;k++)plate(side*.097,-.507+k*.076,.197,.182,.069,.053,'383742');
+}
+const seatBucket=upload(gl.STATIC_DRAW);
 
 function orbModel(accent){
   ball([0,0,0],.04,'244755',1);
@@ -990,7 +1043,7 @@ function positionOrbs(cmBelowEyes) {
   for (const side of sides) {
     const orb = homes[side];
     orb[1] = -cmBelowEyes / 100;
-    const root = [side === 'left' ? -.30 : .30, -.45, -.32];
+    const root = [side === 'left' ? -.30 : .30, -.438, -.32];
     const joint = mix(root, orb, 1 - .032 / len(sub(orb, root)));
     rod(root, joint, .025, graphite, 1, .014);
     collar(root, joint, .24, .029, .030, gunmetal);
@@ -1363,7 +1416,7 @@ const restingArms = {};
 function cockpit() {
   const arms = [];
   for (const side of sides) {
-    if (!restingArms[side]) {
+    if (session && !restingArms[side]) {
       gauntlet(side,true);
       restingArms[side] = upload(gl.STATIC_DRAW);
     }
@@ -1372,7 +1425,7 @@ function cockpit() {
     const hand = hands[side];
     const punching = side === 'left' && flatPunch > 0;
     if (punching || (hand.j && !hand.held)) gauntlet(side);
-    else arms.push(restingArms[side]);
+    else if(session) arms.push(restingArms[side]);
   }
   // Mechanical arms live outside the glass. Pilot gloves and the aiming
   // guide need their own batch to participate in cockpit depth testing.
@@ -1571,15 +1624,44 @@ function instrument(){
   gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,display);
 }
 function panelDraw(m){att.forEach(a=>gl.disableVertexAttribArray(a));gl.useProgram(tp);gl.bindTexture(gl.TEXTURE_2D,tex);gl.uniformMatrix4fv(tm,false,m);gl.bindBuffer(gl.ARRAY_BUFFER,screenBuf);for(let [i,n,k] of [[pa,3,0],[ua,2,12]]){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,n,gl.FLOAT,false,20,k)}gl.drawArrays(gl.TRIANGLES,0,glass.length/5);gl.disableVertexAttribArray(pa);gl.disableVertexAttribArray(ua);gl.useProgram(program)}
+// Compose the flat-screen pod by shifting the projection centre. Moving
+// the camera backwards on portrait screens would put it behind the pilot.
+let panelFit;
+function fitPod(){
+  const w=canvas.clientWidth, h=canvas.clientHeight;
+  if(!w||!h)return;
+  const pad=$('pad').getBoundingClientRect();
+  const buttons=$('actions').getBoundingClientRect();
+  const roomBelow=Math.min(pad.top,buttons.top)-10;
+  const roomBetween=w-2*Math.max(pad.right,w-buttons.left)-14;
+  // The housing extends about 0.75 m sideways and 0.68 m down per metre
+  // of depth. Fit it above the thumb controls or between them.
+  const over=Math.min(1.22,1.26*w/h,Math.max(.22,(roomBelow/h-.60)*3.75));
+  const between=Math.min(1.22,roomBetween/(.77*h));
+  const useSides=between>over;
+  const f=useSides?between:over;
+  const bottom=useSides ? .945 : Math.min(.878,roomBelow/h);
+  const result=perspective(w/h);
+  result[0]=f*h/w;
+  result[5]=f;
+  result[9]=2*bottom-1-.68*f;
+  panelFit=result;
+}
+if(typeof ResizeObserver!=='undefined'){
+  const resizePod=new ResizeObserver(fitPod);
+  for(const element of [canvas,$('actions'),$('pad')])resizePod.observe(element);
+}
+if(typeof window!=='undefined'){
+  window.addEventListener('resize',fitPod);
+  fitPod();
+}
 function render(projection,eyeView,worldBatch,{arms,gloves},viewport){
   const viewProjection=mat(projection,eyeView);
   const orientation=basis();
   const origin=eyePos();
   const wm=mat(viewProjection,mat(scale(1/9),inv(mat(trans(origin),orientation))));
   // Keep the console anchored to the seat in VR and to the viewport on a flat screen.
-  const aspect=projection[5]/projection[0];
-  const setback=Math.max(.055,.84/aspect-.63);
-  const cm=session?viewProjection:mat(projection,trans([0,-setback*.33,-setback]));
+  const cm=session?viewProjection:(panelFit||projection);
   const localEye=session?point(inv(eyeView),[0,0,0]):[0,0,0];
   gl.useProgram(program);
   gl.enable(gl.DEPTH_TEST);
@@ -1591,7 +1673,7 @@ function render(projection,eyeView,worldBatch,{arms,gloves},viewport){
   draw(worldBatch,wm,origin);
   gl.uniformMatrix3fv(seatLight,false,[...orientation.slice(0,3),...orientation.slice(4,7),...orientation.slice(8,11)]);
   gl.uniform1f(passLoc,2);
-  for (const arm of arms) draw(arm,cm,localEye);
+  for (const arm of arms) draw(arm,session?cm:projection,localEye);
   gl.uniform1f(passLoc,0);
   gl.depthMask(false);
   draw(sky,mat(wm,trans(origin)),[0,0,0]);
@@ -1608,7 +1690,10 @@ function render(projection,eyeView,worldBatch,{arms,gloves},viewport){
 
   gl.uniform1f(passLoc,2);
   draw(shell,cm,localEye);
-  drawOrbs(cm,localEye);
+  if(session){
+    draw(seatBucket,cm,localEye);
+    drawOrbs(cm,localEye);
+  }
   if (gloves) draw(gloves,cm,localEye);
   gl.uniform1f(passLoc,0);
   panelDraw(cm);
