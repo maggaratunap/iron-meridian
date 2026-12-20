@@ -1090,7 +1090,7 @@ function beep(f,end,dur=.12,delay=0,vol=.065){if(!audio||audio.state!=='running'
 let p,enemies,missiles,beams,t,active,mode,fireCD,meleeCD,alertClock,threat,flatHover,rollTimer,rollSide,flatPunch,msg='',msgUntil=0,keys={},stick=[0,0],drag=null,session=null,ref=null,layer=null,seat=null,last=0,calibrated=false,paused=false;
 function freshHand(){return {held:false,turnLatched:false,j:null,disp:[0,0,0],tilt:0,gun:0,prev:null,resetPinch:false,prevArm:null}}
 let hands={left:freshHand(),right:freshHand()};
-function release(){hands={left:freshHand(),right:freshHand()};keys={};stick=[0,0];drag=null;$('knob').style.transform=''}
+function release(){beamLock=null;hands={left:freshHand(),right:freshHand()};keys={};stick=[0,0];drag=null;$('knob').style.transform=''}
 function reset(){p={pos:[0,0,36],vel:[0,0,0],yaw:0,pitch:0,bank:0,hp:100};enemies=[[0,-12,0],[2,-72,30],[64,-55,0],[-64,-3,0],[2,-138,50],[-63,-125,36]].map(([x,z,y],i)=>({pos:[x,y,z],home:y,hp:3,cd:3+i,lock:0,id:i}));missiles=[];beams=[];t=0;active=false;mode='play';fireCD=0;meleeCD={left:0,right:0};threat='';alertClock=0;flatHover=false;rollTimer=flatPunch=0;rollSide=1;msgUntil=0;release()}
 function tell(s){msg=s;msgUntil=t+1.5}
 function blocked(v,r=0){return buildings.some(([x,z,w,d,h])=>Math.abs(v[0]-x)<w/2+r&&Math.abs(v[2]-z)<d/2+r&&v[1]<h-.05)}
@@ -1098,12 +1098,77 @@ function ground(){let h=0;for(let [x,z,w,d,H] of buildings)if(Math.abs(p.pos[0]-
 function rayBox(o,d,b,limit){let [x,z,w,dep,h]=b,lo=0,hi=limit;for(let [i,mn,mx] of [[0,x-w/2,x+w/2],[1,0,h],[2,z-dep/2,z+dep/2]]){if(Math.abs(d[i])<.00001){if(o[i]<mn||o[i]>mx)return Infinity;continue}let a=(mn-o[i])/d[i],c=(mx-o[i])/d[i];lo=Math.max(lo,Math.min(a,c));hi=Math.min(hi,Math.max(a,c));if(lo>hi)return Infinity}return lo}
 function cover(o,d,dist){let min=dist;for(let b of buildings)min=Math.min(min,rayBox(o,d,b,min));return min}
 const target=e=>add(e.pos,[0,4.8,0]),eyePos=()=>add(p.pos,[0,6,0]),basis=()=>mat(rot(p.yaw,'y'),rot(p.bank,'z')),world=(v)=>add(eyePos(),point(basis(),mul(v,9),0));
-function hurt(e,n){e.hp-=n;tell(e.hp<=0?'CONTACT DOWN':'HIT');if(enemies.every(a=>a.hp<=0)){mode='win';missiles=[];tell('DISTRICT SECURED')}}
-function shoot(o,d){if(fireCD>0||mode!=='play')return;d=unit(d);let best=cover(o,d,220),victim=null;for(let e of enemies){if(e.hp<=0)continue;let b=target(e),v=sub(b,o),u=dot(d,v),closest=sub(v,mul(d,u)),rad=2.8;if(u<=0||len(closest)>rad)continue;let dist=Math.max(0,u-Math.sqrt(rad*rad-dot(closest,closest)));if(dist<best){best=dist;victim=e}}if(victim)hurt(victim,1);
-  // Keep the camera ray for hit testing. Offset the visible barrel in screen mode.
+function hurt(e,n){e.hp-=n;if(e===beamLock&&e.hp<=0)beamLock=null;tell(e.hp<=0?'CONTACT DOWN':'HIT');if(enemies.every(a=>a.hp<=0)){mode='win';missiles=[];tell('DISTRICT SECURED')}}
+// The beam tracks an enemy, never the camera. Use the same world-space
+// firing solution for the two eyes, the finger guide and the shot.
+const beamRange=220, hitRadius=2.8;
+const acquireAngle=14*pi/180, releaseAngle=20*pi/180;
+let beamLock=null;
+
+function firstMech(origin,dir,limit){
+  let victim=null;
+  for(const e of enemies){
+    if(e.hp<=0)continue;
+    const delta=sub(target(e),origin), along=dot(dir,delta);
+    if(along<=0)continue;
+    const lateral=sub(delta,mul(dir,along));
+    const chord=hitRadius*hitRadius-dot(lateral,lateral);
+    if(chord<0)continue;
+    const entry=Math.max(0,along-Math.sqrt(chord));
+    if(entry<limit){victim=e;limit=entry}
+  }
+  return {victim,distance:limit};
+}
+function clearPath(from,to){
+  const v=sub(to,from), distance=len(v);
+  return cover(from,unit(v),distance)>=distance;
+}
+function findBeamLock(origin,dir){
+  let selected=null, best=Infinity;
+  for(const e of enemies){
+    if(e.hp<=0)continue;
+    const center=target(e), delta=sub(center,origin), distance=len(delta);
+    if(distance>beamRange||distance<.01)continue;
+    const ray=mul(delta,1/distance);
+    const angle=Math.acos(clamp(dot(ray,dir),-1,1));
+    if(angle>(e===beamLock?releaseAngle:acquireAngle))continue;
+    // A little hysteresis keeps natural hand tremor from swapping targets.
+    const score=angle + (distance/beamRange*2 - (e===beamLock?3:0))*pi/180;
+    if(score>=best||cover(origin,ray,distance)<distance)continue;
+    if(session&&!clearPath(eyePos(),center))continue;
+    if(firstMech(origin,ray,distance).victim!==e)continue;
+    selected=e;best=score;
+  }
+  return selected;
+}
+function updateRifle(){
+  const hand=hands.right;
+  let origin,dir,firing;
+  if(session){
+    if(!hand.j||hand.held||!hand.gun){beamLock=null;return}
+    const finger=hand.j[tip('index')];
+    const axis=unit(sub(finger,hand.j[base('index')]));
+    origin=world(add(finger,mul(axis,.07)));
+    dir=point(basis(),axis,0);
+    firing=hand.gun>.13;
+    // A hand extending across a wall must not spawn a beam on its far side.
+    if(!clearPath(eyePos(),origin)){beamLock=null;return}
+  }else{
+    origin=eyePos();
+    dir=point(mat(basis(),rot(p.pitch,'x')),[0,0,-1],0);
+    firing=keys.KeyF;
+  }
+  beamLock=findBeamLock(origin,dir);
+  if(firing)shoot(origin,beamLock?sub(target(beamLock),origin):dir);
+}
+function shoot(o,d){
+  if(fireCD>0||mode!=='play')return;
+  d=unit(d);
+  const {victim,distance}=firstMech(o,d,cover(o,d,beamRange));
+  if(victim)hurt(victim,1);
   const view=mat(basis(),rot(p.pitch,'x'));
   const muzzle=session?o:add(o,point(view,[2.6,-1.05,-4.8],0));
-  beams.push({a:muzzle,b:add(o,mul(d,Math.max(.5,best))),life:.12});
+  beams.push({a:muzzle,b:add(o,mul(d,Math.max(.5,distance))),life:.12});
   fireCD=.28;
   beep(340,83,.10,0,.029);
 }
@@ -1135,7 +1200,8 @@ if(!h.held&&!h.resetPinch&&gap<palm*.32&&len(sub(pin,orb))<.095){h.held=true;h.o
 if(h.held&&gap>palm*.49){h.held=false;h.prevArm=null;h.resetPinch=true}
 h.disp=h.held?sub(pin,h.origin):[0,0,0];h.tilt=orbTilt(h,j);
 let fingerGun=s==='right'&&!h.held&&straight(j,'index')>.82&&['middle','ring','pinky'].every(f=>straight(j,f)<.52)&&len(sub(j['thumb-tip'],j[base('index')]))>palm*.55;
-h.gun=fingerGun?h.gun+dt:0;if(h.gun>.13){active=true;let d=unit(sub(j[tip('index')],j[base('index')]));shoot(world(add(j[tip('index')],mul(d,.07))),point(basis(),d,0))}
+h.gun=fingerGun?h.gun+dt:0;
+if(h.gun>.13)active=true;
 }
 for(let s of sides)if(!seen.has(s)){hands[s]=freshHand();hands[s].resetPinch=true}}
 function armEnd(s) {
@@ -1220,11 +1286,12 @@ function movePilot(dt) {
 }
 function tick(dt){if(paused||mode!=='play')return;t+=dt;fireCD-=dt;for(let s of sides)meleeCD[s]-=dt;flatPunch=Math.max(0,flatPunch-dt*1.5);rollTimer=Math.max(0,rollTimer-dt);
 movePilot(dt);
-if(session)handMelee(dt);else if(keys.KeyF)shoot(eyePos(),point(mat(rot(p.yaw,'y'),rot(p.pitch,'x')),[0,0,-1],0));
+if(session)handMelee(dt);
+if(mode==='play')updateRifle();
 beams=beams.filter(b=>(b.life-=dt)>0);
 if(!active)return;let locking=false;for(let e of enemies){if(e.hp<=0)continue;if(e.home)e.pos[1]=e.home+Math.sin(t+e.id)*1.8;let delta=sub(p.pos,e.pos),horizontal=unit([delta[0],0,delta[2]]);if(len(delta)>(e.home?34:8)){let next=add(e.pos,mul(horizontal,dt*(e.home?3:2.6)));if(!blocked(next,2))e.pos=next}
 let o=target(e),aim=sub(eyePos(),o),d=len(aim),dir=unit(aim);e.cd-=dt;if(e.cd>0)continue;if(d>110||cover(o,dir,d)<d-.25){e.lock=0;continue}e.lock+=dt;locking=true;if(e.lock>2.25){missiles.push({pos:o,dir,life:5.5,guide:2.4});e.lock=0;e.cd=6+e.id*.51}}
-missiles=missiles.filter(m=>{let aim=sub(eyePos(),m.pos);if((m.guide-=dt)>0)m.dir=unit(mix(m.dir,unit(aim),1-Math.exp(-1.2*dt)));let step=dt*23;if(cover(m.pos,m.dir,step)<step)return false;m.pos=add(m.pos,mul(m.dir,step));if(len(sub(eyePos(),m.pos))<2.3){p.hp=Math.max(0,p.hp-12);tell('HULL IMPACT');if(!p.hp)mode='lose';return false}return (m.life-=dt)>0});
+missiles=missiles.filter(m=>{let aim=sub(eyePos(),m.pos);if((m.guide-=dt)>0)m.dir=unit(mix(m.dir,unit(aim),1-Math.exp(-1.2*dt)));let step=dt*23;if(cover(m.pos,m.dir,step)<step)return false;m.pos=add(m.pos,mul(m.dir,step));if(len(sub(eyePos(),m.pos))<2.3){p.hp=Math.max(0,p.hp-12);tell('HULL IMPACT');if(!p.hp){mode='lose';beamLock=null};return false}return (m.life-=dt)>0});
 let warning=missiles.length?'MISSILE INBOUND':locking?'ENEMY LOCK':'';if(warning!==threat)alertClock=0;threat=warning;alertClock-=dt;if(threat&&alertClock<=0){if(missiles.length){beep(1140,930,.075);beep(720,710,.07,.10);alertClock=.34}else{beep(485,665,.18);alertClock=.82}}}
 function dynamicBatch(b){gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(mesh),gl.DYNAMIC_DRAW);let n=mesh.length/10;mesh=[];return [b,n]}
 const dyn=gl.createBuffer(),armBuffer=gl.createBuffer(),cab=gl.createBuffer();
@@ -1340,7 +1407,31 @@ function drawRobots(wm){for(let e of enemies){if(e.hp<=0)continue;let a=Math.ata
     draw(groundChassis,mat(wm,upper),point(inv(upper),eyePos()),upper);
   }
   draw(e.home?flyer:walkers[phase],mat(wm,model),point(inv(model),eyePos()),model)}}
+// World-space corner marks share the city's depth buffer and stereo parallax.
+function aimBrackets(enemy){
+  const center=target(enemy), toPilot=sub(eyePos(),center), distance=len(toPilot);
+  const normal=unit(toPilot);
+  const up=point(basis(),[0,1,0],0);
+  const x=unit(cross(Math.abs(dot(up,normal))>.98?[1,0,0]:up,normal));
+  const y=cross(normal,x);
+  const radius=clamp(4.65/distance,.033,.24)*distance;
+  const thickness=distance*.0028;
+  const at=(u,v,z)=>add(center,add(mul(normal,z),add(mul(x,u),mul(y,v))));
+  function strip(u,v,w,h,z,color){
+    quad(at(u,v,z),at(u+w,v,z),at(u+w,v+h,z),at(u,v+h,z),color,3);
+  }
+  for(const a of [-1,1])for(const b of [-1,1]){
+    for(const outline of [true,false]){
+      const pad=outline?thickness*.55:0;
+      const r=radius+pad, width=thickness+2*pad, span=radius*.29+2*pad;
+      const z=outline?0:distance*.001, color=outline?'062528':'49ffbb';
+      strip(a*r,b*r,-a*span,-b*width,z,color);
+      strip(a*r,b*r,-a*width,-b*span,z,color);
+    }
+  }
+}
 function movingWorld(){
+  if(beamLock)aimBrackets(beamLock);
   for(const e of enemies){
     if(e.hp<=0||e.home)continue;
     shadow(e.pos[0],.11,e.pos[2],2.94,1.56,'30363b');
@@ -1450,7 +1541,9 @@ function cockpit() {
       collar(a,b,.77,.003,.010,tint,3);
     }
     if (hand.gun > .1) {
-      const start=j[tip('index')],d=unit(sub(start,j[base('index')]));
+      const start=j[tip('index')];
+      const d=beamLock ? point(inv(basis()),unit(sub(target(beamLock),world(start))),0)
+                       : unit(sub(start,j[base('index')]));
       rod(start,add(start,mul(d,1.7)),.0017,'aeffda',3,.001,4);
     }
   }
@@ -1541,7 +1634,7 @@ function paintRadar(contacts,heading){
   }
   trace([[-11,-36],[0,-48],[11,-36]],mint,2);
   trace([[0,-14],[-10,10],[0,5],[10,10]],mint,1,true);
-  function marker(position,missile=false,locking=false){
+  function marker(position,missile=false,locking=false,selected=false){
     const [x,alt,z]=point(rot(-heading,'y'),sub(position,p.pos),0);
     const range=Math.hypot(x,z);
     const scale=r/Math.max(160,range);
@@ -1551,10 +1644,13 @@ function paintRadar(contacts,heading){
     else if(alt>8)trace([[0,-9],[9,7],[-9,7]],color,1,true);
     else if(alt< -8)trace([[0,9],[9,-7],[-9,-7]],color,1,true);
     else trace([[0,-8],[-8,0],[0,8],[8,0]],color,1,true);
+    if(selected){
+      for(const k of [-1,1])trace([[k*12,-16],[k*19,-16],[k*19,16],[k*12,16]],mint,3);
+    }
     if(locking)arc(0,0,14,color,2.5);
     ink.restore();
   }
-  for(const enemy of contacts)marker(enemy.pos,false,enemy.lock>0);
+  for(const enemy of contacts)marker(enemy.pos,false,enemy.lock>0,enemy===beamLock);
   for(const missile of missiles)marker(missile.pos,true);
   ink.restore();
 }
@@ -1604,7 +1700,7 @@ function paintAux(screen,title,value,unitText,fraction,color,caption){
 let lastRefresh=-1,lastAlert='';
 function instrument(){
   const main=mode==='win'?'DISTRICT SECURED':mode==='lose'?'HULL DISABLED':threat||(msgUntil>t?msg:'CENTRAL AVENUE');
-  const key=main+p.hp+String(active)+String(!!session)+String(comfort)+String(!!(hands.left.j||hands.right.j));
+  const key=main+p.hp+'|'+(beamLock?beamLock.id:'-')+'|'+String(active)+String(!!session)+String(comfort)+String(!!(hands.left.j||hands.right.j));
   if(key===lastAlert && t>=lastRefresh && (!active || t-lastRefresh<.10))return;
   lastRefresh=t;lastAlert=key;
   const contacts=enemies.filter(e=>e.hp>0);
@@ -1619,7 +1715,8 @@ function instrument(){
   paintCenter(contacts,main,hint);
   paintAux(monitors[1],'FLIGHT',altitude,'M ALT',altitude/100,mint,state+'  '+Math.round(speed)+' M/S');
   paintAux(monitors[2],'BEAM RIFLE',Math.round(charge*100)+'%','CHARGE',charge,charge===1?violet:gold,
-    missiles.length?'MISSILES  '+missiles.length:charge===1?'READY':'CHARGING');
+    missiles.length?'MISSILES  '+missiles.length:
+    beamLock?'LOCK  '+Math.round(len(sub(target(beamLock),eyePos())))+' M':charge===1?'READY':'CHARGING');
   gl.bindTexture(gl.TEXTURE_2D,tex);
   gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,display);
 }
