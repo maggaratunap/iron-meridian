@@ -937,7 +937,7 @@ for(let i=0;i<64;i++)for(let j=0;j<12;j++){let v=(i,j)=>[Math.cos(j*pi/12-pi/2)*
 // the city; map changes only occur outside an immersive session.
 const levels={
   city:{spawn:[0,0,36],contacts:[[0,-12,0],[2,-72,30],[64,-55,0],[-64,-3,0],[2,-138,50],[-63,-125,36]],mission:'M-07 / SUNDOWN PATROL',location:'CENTRAL AVENUE',victory:'DISTRICT SECURED'},
-  base:{spawn:[0,0,155],contacts:[[0,94,0],[48,39,0],[-48,-14,0],[111,-24,28],[-4,-104,44],[115,-134,20]],mission:'M-08 / CINDER BASIN',location:'CINDER BASIN',victory:'COMPOUND SECURED'}
+  base:{spawn:[0,0,155],contacts:[[0,94,0],[48,39,0],[-48,-14,0],[165,-72,32],[-4,-104,44],[115,-143,53],[125,-28,0,'titan']],mission:'M-08 / CINDER BASIN',location:'CINDER BASIN',victory:'COMPOUND SECURED'}
 };
 let currentLevel='city',baseWorld=null;
 function buildBase(){
@@ -1241,6 +1241,7 @@ function changeLevel(name){
   const base=name==='base';
   levelLighting(base);
   if(base&&!baseWorld)baseWorld=buildBase();
+  if(base)titanAssets();
   buildings=base?baseWorld.solids:cityBuildings;
   gl.activeTexture(gl.TEXTURE3);
   gl.bindTexture(gl.TEXTURE_2D,base?baseWorld.depth:cityDepth);
@@ -1592,7 +1593,7 @@ function inboundAlert(missile){
   source.start();
 }
 function updateWarning(locking,dt){
-  const warning=missiles.length?'MISSILE INBOUND':locking?'ENEMY LOCK':'';
+  const warning=missiles.length?'MISSILE INBOUND':enemies.some(e=>e.titan&&e.hp>0&&e.windup>0)?'TITAN STOMP - LIFT':locking?'ENEMY LOCK':'';
   if(warning!==threat)alertClock=0;
   threat=warning;
   alertClock-=dt;
@@ -1604,7 +1605,7 @@ function updateWarning(locking,dt){
   let priority,soonest=Infinity;
   for(const m of missiles){
     const delta=sub(eyePos(),m.pos),range=len(delta);
-    const closing=dot(sub(mul(m.dir,23),p.vel),unit(delta));
+    const closing=dot(sub(mul(m.dir,m.speed||23),p.vel),unit(delta));
     const eta=Math.max(0,range-2.3)/Math.max(1,closing);
     if(eta<soonest){priority=m;soonest=eta}
   }
@@ -1669,13 +1670,34 @@ function driveSound(dt,before,airborne){
   }
 }
 function beep(f,end,dur=.12,delay=0,vol=.065){if(!audio||audio.state!=='running')return;let o=audio.createOscillator(),g=audio.createGain(),now=audio.currentTime+delay;o.frequency.setValueAtTime(f,now);o.frequency.exponentialRampToValueAtTime(end,now+dur);g.gain.setValueAtTime(.0001,now);g.gain.exponentialRampToValueAtTime(vol,now+.012);g.gain.exponentialRampToValueAtTime(.0001,now+dur);o.connect(g);g.connect(audio.destination);o.start(now);o.stop(now+dur+.01)}
-let p,enemies,missiles,beams,t,active,mode,fireCD,meleeCD,alertClock,threat,flatHover,rollTimer,rollSide,flatPunch,msg='',msgUntil=0,keys={},stick=[0,0],drag=null,session=null,ref=null,layer=null,seat=null,last=0,calibrated=false,paused=false;
-function freshHand(){return {held:false,turnLatched:false,j:null,disp:[0,0,0],tilt:0,gun:0,prev:null,resetPinch:false,prevArm:null}}
+let p,enemies,missiles,beams,bolts,shockwaves,t,active,mode,fireCD,meleeCD,alertClock,threat,flatHover,rollTimer,rollSide,flatPunch,msg='',msgUntil=0,keys={},stick=[0,0],drag=null,session=null,ref=null,layer=null,seat=null,last=0,calibrated=false,paused=false;
+// Shared weapon behavior for the cockpit's physical hand menu and the flat HUD.
+const weapons=[
+  {id:'beam',name:'BEAM',title:'BEAM RIFLE',kind:'ranged',cd:.26,damage:1,tint:'9fffe7'},
+  {id:'pulse',name:'PULSE',title:'PULSE BLASTER',kind:'ranged',cd:.56,damage:2,tint:'ffc577'},
+  {id:'blade',name:'BLADE',title:'ARC BLADE',kind:'melee',cd:.52,damage:4,tint:'b5baff'},
+  {id:'fists',name:'FISTS',title:'IMPACT FISTS',kind:'melee',cd:.48,damage:3,tint:'ffe2a9'}
+];
+let weaponIndex=0,flatSwingSide='left';
+const selectedWeapon=()=>weapons[weaponIndex];
+const menu={z:-.440,y:-.278,w:.392,h:.085};
+function setWeapon(index){
+  if(index<0||index>=weapons.length||!Number.isInteger(index))return;
+  weaponIndex=index;beamLock=null;
+  for(const hand of Object.values(hands)){hand.gun=0;hand.prevArm=null;hand.prevBlade=null;}
+  document.querySelectorAll('[data-weapon]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.weapon===weapons[index].id)));
+  if($('attack'))$('attack').textContent=weapons[index].kind==='melee'?'Swing':'Fire';
+  beep(610,790,.085,0,.032);
+}
+function freshHand(){return {held:false,turnLatched:false,j:null,disp:[0,0,0],tilt:0,gun:0,prev:null,resetPinch:false,prevArm:null,prevBlade:null,menuHover:-1,menuLatch:false,menuUntil:0}}
 let hands={left:freshHand(),right:freshHand()};
 function release(){beamLock=null;hands={left:freshHand(),right:freshHand()};keys={};stick=[0,0];drag=null;$('knob').style.transform=''}
 function reset(){
   particles.length=0;burstBatch=null;strideDistance=jetTime=0;
-  p={pos:levels[currentLevel].spawn.slice(),vel:[0,0,0],yaw:0,pitch:0,bank:0,hp:100};enemies=levels[currentLevel].contacts.map(([x,z,y],i)=>({pos:[x,y,z],home:y,hp:3,cd:3+i,lock:0,id:i}));missiles=[];beams=[];t=0;active=false;mode='play';fireCD=0;meleeCD={left:0,right:0};threat='';alertClock=0;flatHover=false;rollTimer=flatPunch=0;rollSide=1;msgUntil=0;release()}
+  p={pos:levels[currentLevel].spawn.slice(),vel:[0,0,0],yaw:0,pitch:0,bank:0,hp:100};enemies=levels[currentLevel].contacts.map(([x,z,y,type],i)=>{
+    const titan=type==='titan',maxHP=titan?28:3;
+    return {pos:[x,y,z],home:y,titan,hp:maxHP,maxHP,cd:titan?6:3+i*.8,lock:0,id:i,vel:[0,0,0],yaw:Math.atan2(p.pos[0]-x,p.pos[2]-z),bank:0,gait:0,dodgeSide:i%2?1:-1,nextDodge:1.2+i*.54,dashUntil:0,stompCD:4,windup:0};
+  });missiles=[];beams=[];bolts=[];shockwaves=[];t=0;active=false;mode='play';fireCD=0;meleeCD={left:0,right:0};threat='';alertClock=0;flatHover=false;rollTimer=flatPunch=0;rollSide=1;msgUntil=0;release()}
 function tell(s){msg=s;msgUntil=t+1.5}
 function blocked(v,r=0){return buildings.some(([x,z,w,d,h])=>Math.abs(v[0]-x)<w/2+r&&Math.abs(v[2]-z)<d/2+r&&v[1]<h-.05)}
 function ground(){let h=0;for(let [x,z,w,d,H] of buildings)if(Math.abs(p.pos[0]-x)<w/2+1.2&&Math.abs(p.pos[2]-z)<d/2+1.2&&p.pos[1]>=H-.07)h=Math.max(h,H);return h}
@@ -1684,7 +1706,7 @@ function cover(o,d,dist){let min=dist;for(let b of buildings)min=Math.min(min,ra
 // One XR metre is one metre in the city. The ninefold reach belongs
 // only to the mech's external manipulators, never to the headset or seat.
 const seatHeight=10.5,armScale=9;
-const target=e=>add(e.pos,[0,4.8,0]);
+const target=e=>add(e.pos,[0,e.titan?24:4.8,0]);
 const eyePos=()=>add(p.pos,[0,session?seatHeight:6,0]);
 const basis=()=>mat(rot(p.yaw,'y'),rot(p.bank,'z'));
 const world=v=>add(eyePos(),point(basis(),v,0));
@@ -1695,9 +1717,10 @@ function hurt(e,n,pointOfHit=target(e)){
   const destroyed=e.hp===0;
   if(e===beamLock&&destroyed)beamLock=null;
   const center=destroyed?target(e):pointOfHit;
-  burst(center,destroyed);
-  sound(destroyed?'blast':'strike',center);
-  tell(destroyed?'CONTACT DOWN':'HIT');
+  burst(center,destroyed,false,e.titan?(destroyed?3.1:1.6):1);
+  sound(destroyed?'blast':'strike',center,e.titan?1.4:1);
+  if(e.titan&&destroyed){e.windup=0;shockwaves=[];for(const offset of [[-9,28,0],[9,28,0],[0,10,0]])burst(add(e.pos,offset),true,false,1.25);}
+  tell(e.titan?(destroyed?'TITAN DESTROYED':'TITAN ARMOR '+Math.round(e.hp/e.maxHP*100)+'%'):(destroyed?'CONTACT DOWN':'HIT'));
   if(enemies.every(a=>a.hp<=0)){
     mode='win';missiles=[];threat='';tell(levels[currentLevel].victory);
   }
@@ -1708,17 +1731,31 @@ const beamRange=220, hitRadius=2.8;
 const acquireAngle=14*pi/180, releaseAngle=20*pi/180;
 let beamLock=null;
 
+// The Titan is composed of broad torso, shoulders and legs. Its collision
+// shape follows its actual proportions, not the normal scout's hit sphere.
+const titanVolumes=[
+  [[0,23,0],[9.1,9.4,5.9]],[[0,34.2,1.0],[4.2,4.7,4.3]],
+  ...[-1,1].flatMap(k=>[
+    [[k*10.6,28.2,0],[5.5,5.9,5.5]],[[k*12.4,19.8,1.0],[4.0,6.4,4.5]],
+    [[k*5.4,10.5,0],[4.0,9.35,4.1]],[[k*5.6,2.0,1.7],[4.3,2.2,6.0]]
+  ])
+];
+const regularVolumes=[[[0,4.8,0],[hitRadius,hitRadius,hitRadius]]];
+const volumes=e=>e.titan?titanVolumes:regularVolumes;
+function localToEnemy(e,v){return point(rot(-e.yaw,'y'),sub(v,e.pos),0)}
 function firstMech(origin,dir,limit){
   let victim=null;
   for(const e of enemies){
     if(e.hp<=0)continue;
-    const delta=sub(target(e),origin), along=dot(dir,delta);
-    if(along<=0)continue;
-    const lateral=sub(delta,mul(dir,along));
-    const chord=hitRadius*hitRadius-dot(lateral,lateral);
-    if(chord<0)continue;
-    const entry=Math.max(0,along-Math.sqrt(chord));
-    if(entry<limit){victim=e;limit=entry}
+    const o=localToEnemy(e,origin),d=point(rot(-e.yaw,'y'),dir,0);
+    for(const [center,radii] of volumes(e)){
+      const u=sub(o,center).map((v,i)=>v/radii[i]),v=d.map((q,i)=>q/radii[i]);
+      const a=dot(v,v),b=dot(u,v),c=dot(u,u)-1,disc=b*b-a*c;
+      if(disc<0||a<1e-10)continue;
+      const exit=(-b+Math.sqrt(disc))/a;if(exit<0)continue;
+      const entry=Math.max(0,(-b-Math.sqrt(disc))/a);
+      if(entry<limit){victim=e;limit=entry}
+    }
   }
   return {victim,distance:limit};
 }
@@ -1734,7 +1771,8 @@ function findBeamLock(origin,dir){
     if(distance>beamRange||distance<.01)continue;
     const ray=mul(delta,1/distance);
     const angle=Math.acos(clamp(dot(ray,dir),-1,1));
-    if(angle>(e===beamLock?releaseAngle:acquireAngle))continue;
+    const cone=e.titan?Math.min(.66,.18+Math.atan2(12,distance)):(e===beamLock?releaseAngle:acquireAngle);
+    if(angle>cone+(e.titan&&e===beamLock?.08:0))continue;
     // A little hysteresis keeps natural hand tremor from swapping targets.
     const score=angle + (distance/beamRange*2 - (e===beamLock?3:0))*pi/180;
     if(score>=best||cover(origin,ray,distance)<distance)continue;
@@ -1745,16 +1783,20 @@ function findBeamLock(origin,dir){
   return selected;
 }
 function updateRifle(){
-  const hand=hands.right;
+  const weapon=selectedWeapon(),hand=hands.right;
+  if(weapon.kind==='melee'){
+    beamLock=null;
+    if(!session&&keys.KeyF)flatMelee();
+    return;
+  }
   let origin,dir,firing;
   if(session){
-    if(!hand.j||hand.held||!hand.gun){beamLock=null;return}
+    if(!hand.j||hand.held||!hand.gun||hand.menuHover>=0||t<hand.menuUntil){beamLock=null;return}
     const finger=hand.j[tip('index')];
     const axis=unit(sub(finger,hand.j[base('index')]));
-    origin=world(add(finger,mul(axis,.07)));
+    origin=armWorld(add(armEnd('right'),mul(weaponWrist('right'),.57)));
     dir=point(basis(),axis,0);
-    firing=hand.gun>.13;
-    // A hand extending across a wall must not spawn a beam on its far side.
+    firing=hand.gun>.075;
     if(!clearPath(eyePos(),origin)){beamLock=null;return}
   }else{
     origin=eyePos();
@@ -1762,22 +1804,71 @@ function updateRifle(){
     firing=keys.KeyF;
   }
   beamLock=findBeamLock(origin,dir);
-  if(firing)shoot(origin,beamLock?sub(target(beamLock),origin):dir);
+  if(firing)shoot(origin,beamLock?sub(target(beamLock),origin):dir,weapon);
 }
-function shoot(o,d){
-  if(fireCD>0||mode!=='play')return;
+function shoot(o,d,weapon=selectedWeapon()){
+  if(fireCD>0||mode!=='play'||weapon.kind!=='ranged')return;
   d=unit(d);
-  const {victim,distance}=firstMech(o,d,cover(o,d,beamRange));
-  const hit=add(o,mul(d,Math.max(.5,distance)));
-  if(victim)hurt(victim,1,hit);
   const view=mat(basis(),rot(p.pitch,'x'));
-  const muzzle=session?add(o,mul(d,Math.min(2,distance*.4))):add(o,point(view,[2.6,-1.05,-4.8],0));
-  beams.push({a:muzzle,b:hit,life:.12});
-  fireCD=.28;
-  sound('beam');
+  if(weapon.id==='pulse'){
+    const start=add(o,mul(d,.7));
+    bolts.push({pos:start,dir:d,life:2.25,guide:beamLock,damage:weapon.damage});
+    sound('beam',null,1.0);
+  }else{
+    const {victim,distance}=firstMech(o,d,cover(o,d,beamRange));
+    const hit=add(o,mul(d,Math.max(.5,distance)));
+    if(victim)hurt(victim,weapon.damage,hit);
+    const muzzle=session?add(o,mul(d,Math.min(2,distance*.4))):add(o,point(view,[2.6,-1.05,-4.8],0));
+    beams.push({a:muzzle,b:hit,life:.12,tint:weapon.tint});
+    sound('beam');
+  }
+  fireCD=weapon.cd;
 }
-function sweep(a,b,e){let d=sub(b,a),v=sub(target(e),a),k=clamp(dot(v,d)/(dot(d,d)||1),0,1);return len(sub(v,mul(d,k)))<3.65}
-function melee(side,a,b){if(meleeCD[side]>0)return;for(let e of enemies){if(e.hp<=0||!sweep(a,b,e))continue;let d=sub(target(e),a);if(cover(a,unit(d),len(d))<len(d)-.1)continue;hurt(e,3);meleeCD[side]=.55;sound('strike',null,.85);return}}
+function moveBolts(dt){
+  bolts=bolts.filter(b=>{
+    if(mode!=='play'||(b.life-=dt)<=0)return false;
+    // Soft target tracking makes the slower blaster usable against fast jets,
+    // but a solid obstacle still intercepts every shot.
+    if(b.guide&&b.guide.hp>0&&clearPath(b.pos,target(b.guide))){
+      const wanted=unit(sub(target(b.guide),b.pos));
+      if(dot(wanted,b.dir)>.47)b.dir=unit(mix(b.dir,wanted,1-Math.exp(-4.2*dt)));
+    }
+    const distance=dt*105,wall=cover(b.pos,b.dir,distance);
+    const {victim,distance:hit}=firstMech(b.pos,b.dir,wall);
+    if(victim){hurt(victim,b.damage,add(b.pos,mul(b.dir,hit)));return false}
+    if(wall<distance-.001){burst(add(b.pos,mul(b.dir,wall)),false);return false}
+    b.pos=add(b.pos,mul(b.dir,distance));return true;
+  });
+}
+function sweepContact(a,b,e,extra=.85){
+  const o=localToEnemy(e,a),d=point(rot(-e.yaw,'y'),sub(b,a),0);
+  for(const [center,radii] of volumes(e)){
+    const u=sub(o,center).map((v,i)=>v/(radii[i]+extra));
+    const v=d.map((q,i)=>q/(radii[i]+extra));
+    const k=clamp(-dot(u,v)/(dot(v,v)||1),0,1);
+    if(len(add(u,mul(v,k)))<1)return mix(a,b,k);
+  }
+  return null;
+}
+function sweep(a,b,e){return !!sweepContact(a,b,e)}
+function melee(side,a,b,weapon=weapons[3]){
+  if(meleeCD[side]>0||mode!=='play')return false;
+  for(const e of enemies){
+    if(e.hp<=0)continue;
+    const at=sweepContact(a,b,e,weapon.id==='blade'?1.2:.85);
+    if(!at||!clearPath(a,at))continue;
+    hurt(e,weapon.damage,at);meleeCD[side]=weapon.cd;fireCD=Math.max(fireCD,weapon.cd);sound('strike',null,.85);return true;
+  }
+  return false;
+}
+function flatMelee(quick=false){
+  const weapon=quick?weapons[3]:selectedWeapon();
+  if(weapon.kind!=='melee'||fireCD>0||mode!=='play')return;
+  const side=weapon.id==='blade'?'right':'left',o=eyePos();
+  flatSwingSide=side;flatPunch=.75;fireCD=weapon.cd;sound('servo');
+  const dir=point(mat(basis(),rot(p.pitch,'x')),[0,0,-1],0),reach=weapon.id==='blade'?24:15;
+  melee(side,add(o,mul(dir,1.5)),add(o,mul(dir,reach)),weapon);
+}
 function jointData(frame,src,m){let j={};for(let [name,space] of src.hand){let q=frame.getJointPose(space,ref);if(!q)return null;let v=q.transform.position;j[name]=point(m,[v.x,v.y,v.z]);}return j}
 const tip=f=>f==='thumb'?'thumb-tip':f+'-finger-tip',base=f=>f+'-finger-phalanx-proximal',mid=f=>f+'-finger-phalanx-intermediate';
 function straight(j,f){return dot(unit(sub(j[mid(f)],j[base(f)])),unit(sub(j[tip(f)],j[mid(f)])))}
@@ -1798,16 +1889,41 @@ function orbTilt(hand, joints) {
   const deadZone = 3 * pi / 180;
   return Math.sign(turn) * clamp(Math.abs(turn) - deadZone, 0, .8);
 }
-function readHands(frame,dt){if(!seat)return;let seen=new Set(),m=inv(seat);for(let src of session.inputSources){let s=src.handedness;if(!src.hand||!hands[s])continue;let j=jointData(frame,src,m);if(!j)continue;seen.add(s);let h=hands[s],pin=mix(j['thumb-tip'],j[tip('index')],.5),gap=len(sub(j['thumb-tip'],j[tip('index')])),orb=homes[s];h.j=j;let palm=len(sub(j.wrist,j[base('middle')]))||.09;
-if(gap>palm*.48)h.resetPinch=false;
-if(!h.held&&!h.resetPinch&&gap<palm*.32&&len(sub(pin,orb))<.095){h.held=true;h.origin=pin;h.angle=palmAngle(j);h.gun=0;h.prevArm=null;active=true;beep(s==='left'?320:410,510,.065,0,.025)}
-if(h.held&&gap>palm*.49){h.held=false;h.prevArm=null;h.resetPinch=true}
-h.disp=h.held?sub(pin,h.origin):[0,0,0];h.tilt=orbTilt(h,j);
-let fingerGun=s==='right'&&!h.held&&straight(j,'index')>.82&&['middle','ring','pinky'].every(f=>straight(j,f)<.52)&&len(sub(j['thumb-tip'],j[base('index')]))>palm*.55;
-h.gun=fingerGun?h.gun+dt:0;
-if(h.gun>.13)active=true;
+function weaponTap(h,j){
+  const finger=j[tip('index')];
+  const inRow=Math.abs(finger[0])<menu.w/2+.014&&Math.abs(finger[1]-menu.y)<menu.h/2+.025;
+  const near=inRow&&Math.abs(finger[2]-menu.z)<.10;
+  const slot=near?clamp(Math.floor((finger[0]+menu.w/2)/menu.w*weapons.length),0,weapons.length-1):-1;
+  h.menuHover=h.held?-1:slot;
+  if(!near||Math.abs(finger[2]-menu.z)>.065)h.menuLatch=false;
+  if(!h.held&&slot>=0&&!h.menuLatch&&straight(j,'index')>.60&&Math.abs(finger[2]-menu.z)<.042){
+    setWeapon(slot);h.menuLatch=true;h.menuUntil=t+.26;h.prevArm=null;h.prevBlade=null;return true;
+  }
+  if(near&&!h.held)h.menuUntil=Math.max(h.menuUntil,t+.16);
+  return h.menuHover>=0;
 }
-for(let s of sides)if(!seen.has(s)){hands[s]=freshHand();hands[s].resetPinch=true}}
+function readHands(frame,dt){
+  if(!seat)return;let seen=new Set(),m=inv(seat);
+  for(let src of session.inputSources){
+    let s=src.handedness;if(!src.hand||!hands[s])continue;
+    let j=jointData(frame,src,m);if(!j)continue;seen.add(s);
+    let h=hands[s],pin=mix(j['thumb-tip'],j[tip('index')],.5),gap=len(sub(j['thumb-tip'],j[tip('index')])),orb=homes[s];
+    h.j=j;let palm=len(sub(j.wrist,j[base('middle')]))||.09;
+    const menuContact=weaponTap(h,j);
+    if(gap>palm*.55)h.resetPinch=false;
+    if(!menuContact&&!h.held&&!h.resetPinch&&gap<palm*.39&&len(sub(pin,orb))<.138){
+      h.held=true;h.origin=pin;h.angle=palmAngle(j);h.gun=0;h.prevArm=null;h.prevBlade=null;active=true;beep(s==='left'?320:410,510,.065,0,.025);
+    }
+    if(h.held&&gap>palm*.58){h.held=false;h.prevArm=null;h.prevBlade=null;h.resetPinch=true;}
+    h.disp=h.held?sub(pin,h.origin):[0,0,0];h.tilt=orbTilt(h,j);
+    // Relaxed blaster grip: point the index and curl at least two remaining
+    // fingers. No precise thumb angle or sustained tight fist is required.
+    const curled=['middle','ring','pinky'].filter(f=>straight(j,f)<.69).length;
+    const fingerGun=s==='right'&&selectedWeapon().kind==='ranged'&&!h.held&&!menuContact&&t>=h.menuUntil&&straight(j,'index')>.74&&curled>=2;
+    h.gun=fingerGun?h.gun+dt:0;if(h.gun>.075)active=true;
+  }
+  for(let s of sides)if(!seen.has(s)){hands[s]=freshHand();hands[s].resetPinch=true;}
+}
 // Shoulder pivots sit on the torso, just behind the head camera.
 // Both the visible fist and the melee sweep use this lowered wrist pose.
 const restingWrist=k=>[k*.72,-.81,-.74];
@@ -1815,20 +1931,46 @@ function armEnd(s) {
   const h=hands[s], k=s==='left'?-1:1;
   if(session&&(!h.j||h.held))return restingWrist(k);
   if(!session) {
-    const punch=s==='left'?flatPunch:0;
+    const punch=s===flatSwingSide?flatPunch:0;
     return [k*(.69-.72*punch),-.67+.87*punch,-.82-punch];
   }
   const wrist=add([k*.47,-.47,-.73],mul(sub(h.j[base('middle')],[k*.24,-.20,-.34]),1.8));
   wrist[1]=Math.max(-.98,wrist[1]);
   return wrist;
 }
-function handMelee(dt){for(let s of sides){let h=hands[s];if(!h.j||h.held){h.prevArm=null;continue}let end=armWorld(armEnd(s)),closed=['index','middle','ring'].every(f=>straight(h.j,f)<.55);if(h.prevArm&&closed&&len(sub(end,h.prevArm))<3&&len(sub(end,h.prevArm))/dt>5){
-  if(t>=(h.nextServo||0)){sound('servo',null,.85,s==='left'?-.42:.42);h.nextServo=t+.38}
-  active=true;melee(s,h.prevArm,end)}h.prevArm=end}}
+function weaponWrist(side){
+  const h=hands[side];
+  if(session&&h.j&&!h.held){
+    if(side==='right'&&selectedWeapon().kind==='ranged'&&straight(h.j,'index')>.60)return unit(sub(h.j[tip('index')],h.j[base('index')]));
+    return unit(sub(h.j[base('middle')],h.j.wrist));
+  }
+  return unit([side==='left'?.18:-.18,.05,-.98]);
+}
+function bladeTip(side){return add(armEnd(side),mul(weaponWrist(side),1.20))}
+function handMelee(dt){
+  const weapon=selectedWeapon();
+  for(let s of sides){
+    const h=hands[s],allowed=weapon.kind==='melee'&&(weapon.id==='fists'||s==='right');
+    if(!allowed||!h.j||h.held||h.menuHover>=0||t<h.menuUntil){h.prevArm=null;h.prevBlade=null;continue;}
+    const end=armWorld(armEnd(s)),blade=weapon.id==='blade'?armWorld(bladeTip(s)):null;
+    const travel=h.prevArm?len(sub(end,h.prevArm)):0;
+    const tipTravel=blade&&h.prevBlade?len(sub(blade,h.prevBlade)):0;
+    const swing=Math.max(travel,tipTravel*.82);
+    // A swing uses wrist or blade-tip motion, not a hard-to-hold fist grip.
+    if(h.prevArm&&swing<4.3&&swing/dt>(weapon.id==='blade'?3.6:4.1)){
+      if(t>=(h.nextServo||0)){sound('servo',null,.7,s==='left'?-.42:.42);h.nextServo=t+.30;}
+      active=true;
+      if(blade&&h.prevBlade){
+        if(!melee(s,h.prevBlade,blade,weapon)&&!melee(s,end,blade,weapon))melee(s,h.prevArm,end,weapon);
+      }else melee(s,h.prevArm,end,weapon);
+    }
+    h.prevArm=end;h.prevBlade=blade;
+  }
+}
 function controlAxis(n) {
-  if (!comfort) return Math.sign(n) * clamp((Math.abs(n)-.014)/.09, 0, 1);
+  if (!comfort) return Math.sign(n) * clamp((Math.abs(n)-.010)/.078, 0, 1);
   // Ignore small grip changes and ease into motion near the center.
-  const u = clamp((Math.abs(n)-.025)/.09, 0, 1);
+  const u = clamp((Math.abs(n)-.018)/.074, 0, 1);
   return Math.sign(n) * u * u * (3 - 2*u);
 }
 function stabilizeSeat() {
@@ -1840,8 +1982,8 @@ function updateHeading(right,dt) {
   if (session && comfort) {
     p.bank = 0;
     const x = right.disp[0];
-    if (!right.held || Math.abs(x) < .028) right.turnLatched = false;
-    if (right.held && !right.turnLatched && Math.abs(x) >= .065) {
+    if (!right.held || Math.abs(x) < .023) right.turnLatched = false;
+    if (right.held && !right.turnLatched && Math.abs(x) >= .051) {
       p.yaw -= Math.sign(x) * 20 * pi / 180;
       right.turnLatched = true;
       // A heading change alone must never generate a punch.
@@ -1883,7 +2025,7 @@ function movePilot(dt) {
     if (gentle && (!left.j || (!moving && Math.abs(p.vel[i])<.035))) p.vel[i]=0;
     const next = p.pos.slice();
     next[i] = clamp(next[i]+p.vel[i]*dt,-194,194);
-    if (!blocked(next,1.2)) p.pos=next;
+    if (!blocked(next,1.2)&&!titanBlocks(next)) p.pos=next;
     else p.vel[i]=0;
   }
   const floor = ground();
@@ -1893,9 +2035,141 @@ function movePilot(dt) {
     p.vel[1] += (climb*(gentle ? 6 : 15)-p.vel[1])*(1-Math.exp(-verticalResponse*dt));
     if (gentle && (!right.j || (!climb && Math.abs(p.vel[1])<.035))) p.vel[1]=0;
   } else p.vel[1]-=30*dt;
-  p.pos[1] = clamp(p.pos[1]+p.vel[1]*dt,floor,100);
+  const nextHeight=clamp(p.pos[1]+p.vel[1]*dt,floor,100);
+  if(!titanBlocks([p.pos[0],nextHeight,p.pos[2]]))p.pos[1]=nextHeight;else p.vel[1]=0;
   if ((p.pos[1]===floor && p.vel[1]<0) || (p.pos[1]===100 && p.vel[1]>0)) p.vel[1]=0;
 }
+function titanBlocks(pos){
+  const boss=enemies.find(e=>e.titan&&e.hp>0);if(!boss)return false;
+  const q=localToEnemy(boss,add(pos,[0,4,0]));
+  return titanVolumes.some(([c,r])=>len(sub(q,c).map((x,i)=>x/(r[i]+1.1)))<1);
+}
+function enemyClear(e,v,padding=0){
+  const r=(e.titan?13.8:e.home?2.7:1.9)+padding;
+  if(Math.abs(v[0])>194-r||Math.abs(v[2])>194-r||blocked(v,r))return false;
+  const titan=enemies.find(b=>b.titan&&b.hp>0);
+  if(titan&&e!==titan&&v[1]<43&&Math.hypot(v[0]-titan.pos[0],v[2]-titan.pos[2])<16.5)return false;
+  if(e.titan&&Math.hypot(v[0]-p.pos[0],v[2]-p.pos[2])<14.5&&p.pos[1]<42)return false;
+  return true;
+}
+function yawToward(e,yaw,dt,rate){
+  const a=Math.atan2(Math.sin(yaw-e.yaw),Math.cos(yaw-e.yaw));
+  e.yaw+=a*(1-Math.exp(-dt*rate));
+}
+function navigateEnemy(e,want,dt){
+  // A persistent side preference avoids a left/right flip when a corner is
+  // blocked. Predict a short step, then try sliding or turning around cover.
+  const speed=Math.hypot(want[0],want[2]),response=e.titan?2.5:e.home?5.1:7.0;
+  if(speed>.05){
+    let steer=want;
+    const ahead=add(e.pos,mul(want,e.titan?.8:.42));
+    if(!enemyClear(e,ahead,.35)){
+      steer=[0,0,0];const sign=e.dodgeSide;
+      for(const a of [.55*sign,-.55*sign,1.12*sign,-1.12*sign,1.72*sign,-1.72*sign,pi]){
+        const v=point(rot(a,'y'),want,0);
+        if(enemyClear(e,add(e.pos,mul(v,.28)),.2)){steer=v;break}
+      }
+    }
+    want=steer;
+  }
+  for(const i of [0,2])e.vel[i]+=(want[i]-e.vel[i])*(1-Math.exp(-response*dt));
+  const before=e.pos.slice(),next=add(e.pos,[e.vel[0]*dt,0,e.vel[2]*dt]);
+  if(enemyClear(e,next))e.pos=next;
+  else for(const i of [0,2]){
+    const v=e.pos.slice();v[i]+=e.vel[i]*dt;
+    if(enemyClear(e,v))e.pos=v;else e.vel[i]=0;
+  }
+  const distance=Math.hypot(e.pos[0]-before[0],e.pos[2]-before[2]);
+  const old=e.gait;e.gait+=distance*(e.titan?.42:2.30);
+  if(e.titan&&Math.floor(old/pi)!==Math.floor(e.gait/pi))sound('stride',e.pos,1.9);
+}
+function stepEnemy(e,dt){
+  const delta=sub(p.pos,e.pos),range=Math.hypot(delta[0],delta[2]);
+  const forward=unit([delta[0],0,delta[2]]);
+  yawToward(e,Math.atan2(delta[0],delta[2]),dt,e.titan?1.7:8);
+  if(e.titan){
+    // The heavy chassis patrols the unobstructed runway instead of crushing
+    // through the small buildings. Ground mechs can use the surrounding cover.
+    const x=clamp(p.pos[0],113,138),z=clamp(p.pos[2],-150,152);
+    let d=[x-e.pos[0],0,z-e.pos[2]];
+    if(range<39||e.windup>0)d=[0,0,0];
+    const speed=e.hp<e.maxHP*.45?6.0:4.3;
+    navigateEnemy(e,mul(unit(d),Math.min(speed,len(d)*.55)),dt);
+    e.stompCD-=dt;
+    if(e.windup>0){
+      e.windup-=dt;
+      if(e.windup<=0){
+        shockwaves.push({pos:e.pos.slice(),radius:3,passed:false});
+        e.stompCD=8.2;burst(add(e.pos,[0,.5,0]),false,false,1.45);
+        sound('blast',e.pos,1.5);
+      }
+    }else if(e.stompCD<=0&&range<30&&p.pos[1]<8){e.windup=1.40;tell('TITAN STOMP - LIFT');}
+    return;
+  }
+  // Both types circle, retreat and sidestep. The dodge phase is rate limited
+  // so lock-on still provides a fair firing window, even at comfort speed.
+  if(t>=e.nextDodge){
+    e.dodgeSide*=-1;
+    e.nextDodge=t+(e===beamLock?1.7:2.4)+(e.id%3)*.24;
+    e.dashUntil=t+(e.home?.75:.58);
+  }
+  const dashing=t<e.dashUntil,side=[forward[2]*e.dodgeSide,0,-forward[0]*e.dodgeSide];
+  const preferred=e.home?49:23;
+  const approach=clamp((range-preferred)/(e.home?22:13),-.95,1);
+  const flank=(range>preferred+34?.26:dashing?1.05:.72);
+  let desired=add(mul(forward,approach),mul(side,flank));
+  const speed=e.home?(dashing?23:15):(dashing?14:8.2);
+  navigateEnemy(e,mul(unit(desired),speed*Math.min(1,len(desired))),dt);
+  if(e.home){
+    let required=0;
+    const ahead=add(e.pos,mul([e.vel[0],0,e.vel[2]],.48));
+    for(const [x,z,w,d,h] of buildings)if(Math.abs(ahead[0]-x)<w/2+3&&Math.abs(ahead[2]-z)<d/2+3)required=Math.max(required,h+5);
+    const desiredHeight=clamp(Math.max(required,e.home*.70+p.pos[1]*.46+Math.sin(t*1.14+e.id*1.9)*(dashing?11:7)),10,95);
+    e.vel[1]+=(clamp((desiredHeight-e.pos[1])*1.9,-11,13)-e.vel[1])*(1-Math.exp(-4.5*dt));
+    let next=e.pos.slice();next[1]=clamp(next[1]+e.vel[1]*dt,9,96);
+    if(enemyClear(e,next))e.pos=next;else e.vel[1]=Math.max(0,e.vel[1]);
+    const lateral=dot(e.vel,point(rot(e.yaw,'y'),[1,0,0],0));
+    e.bank+=(-clamp(lateral/30,-.38,.38)-e.bank)*(1-Math.exp(-6*dt));
+  }
+}
+function hitPilot(damage,point){
+  p.hp=Math.max(0,p.hp-damage);tell('HULL IMPACT');
+  burst(point||eyePos(),!p.hp,true);
+  sound('strike',point);sound('blast',point,p.hp?.46:1);
+  if(!p.hp){mode='lose';beamLock=null;shockwaves=[]}
+}
+function advanceShockwaves(dt){
+  shockwaves=shockwaves.filter(w=>{
+    const previous=w.radius;w.radius+=dt*28;
+    const d=Math.hypot(p.pos[0]-w.pos[0],p.pos[2]-w.pos[2]);
+    if(!w.passed&&d<=w.radius+2){
+      w.passed=true;
+      if(d>=previous-3&&p.pos[1]<3.5&&clearPath(add(w.pos,[0,1,0]),add(p.pos,[0,1,0])))hitPilot(18,eyePos());
+    }
+    return w.radius<39&&mode==='play';
+  });
+}
+function fireEnemy(e,dt){
+  if(e.hp<=0)return false;
+  let o=target(e),aim=sub(eyePos(),o),d=len(aim),dir=unit(aim);
+  e.cd-=dt;if(e.cd>0||e.windup>0){e.lock=0;return false}
+  if(d>(e.titan?155:108)||cover(o,dir,d)<d-.25){e.lock=0;return false}
+  e.lock+=dt;
+  if(e.lock>(e.titan?2.45:1.92)){
+    if(missiles.length>(e.titan?6:7)){e.cd=.70;e.lock=0;return false;}
+    const launch=(at,damage,speed)=>{
+      const dir=unit(sub(eyePos(),at));
+      missiles.push({pos:at,dir,life:6.7,guide:2.4,damage,speed});
+    };
+    if(e.titan){
+      for(const k of [-1,1])launch(add(e.pos,point(rot(e.yaw,'y'),[k*10.6,30,2.6],0)),9,26);
+      sound('jet',o,.85);
+    }else launch(o,12,24);
+    e.lock=0;e.cd=(e.titan?(e.hp<e.maxHP*.45?6.0:8.4):5.6+e.id*.46);
+  }
+  return true;
+}
+
 function tick(dt){
   if(paused)return;
   advanceBursts(dt);
@@ -1907,23 +2181,21 @@ movePilot(dt);
 if(active)driveSound(dt,before,airborne);
 if(session)handMelee(dt);
 if(mode==='play')updateRifle();
-if(!active||mode!=='play')return;let locking=false;for(let e of enemies){if(e.hp<=0)continue;if(e.home)e.pos[1]=e.home+Math.sin(t+e.id)*1.8;let delta=sub(p.pos,e.pos),horizontal=unit([delta[0],0,delta[2]]);if(len(delta)>(e.home?34:8)){let next=add(e.pos,mul(horizontal,dt*(e.home?3:2.6)));if(!blocked(next,2))e.pos=next}
-let o=target(e),aim=sub(eyePos(),o),d=len(aim),dir=unit(aim);e.cd-=dt;if(e.cd>0)continue;if(d>110||cover(o,dir,d)<d-.25){e.lock=0;continue}e.lock+=dt;locking=true;if(e.lock>2.25){missiles.push({pos:o,dir,life:5.5,guide:2.4});e.lock=0;e.cd=6+e.id*.51}}
+moveBolts(dt);
+if(!active||mode!=='play')return;
+let locking=false;
+for(const e of enemies){if(e.hp<=0)continue;stepEnemy(e,dt);if(fireEnemy(e,dt))locking=true;}
+advanceShockwaves(dt);
 missiles=missiles.filter(m=>{
   if(mode!=='play')return false;
   const aim=sub(eyePos(),m.pos);
   if((m.guide-=dt)>0)m.dir=unit(mix(m.dir,unit(aim),1-Math.exp(-1.2*dt)));
-  const step=dt*23;
+  const step=dt*(m.speed||23);
   if(cover(m.pos,m.dir,step)<step)return false;
   m.pos=add(m.pos,mul(m.dir,step));
   if(len(sub(eyePos(),m.pos))<2.3){
-    p.hp=Math.max(0,p.hp-12);
-    tell('HULL IMPACT');
     const impact=add(eyePos(),mul(unit(sub(m.pos,eyePos())),2.35));
-    burst(impact,!p.hp,true);
-    sound('strike',impact);
-    sound('blast',impact,p.hp ? .46 : 1);
-    if(!p.hp){mode='lose';beamLock=null}
+    hitPilot(m.damage||12,impact);
     return false;
   }
   return (m.life-=dt)>0;
@@ -2037,14 +2309,109 @@ function robotShape(air,phase){
   return upload(gl.STATIC_DRAW);
 }
 const walkers=Array.from({length:16},(_,i)=>robotShape(false,i*tau/16)),flyer=robotShape(true,0);
-function drawRobots(wm){for(let e of enemies){if(e.hp<=0)continue;let a=Math.atan2(p.pos[0]-e.pos[0],p.pos[2]-e.pos[2]);
-  let model=mat(trans(e.pos),rot(a,'y'));
-  const phase=active&&len(sub(p.pos,e.pos))>8?Math.floor((t*7.64+e.id*2.55)%16):4;
-  if(!e.home){
-    const upper=mat(model,trans([0,Math.abs(Math.sin(phase*tau/16))*.115,0]));
-    draw(groundChassis,mat(wm,upper),point(inv(upper),eyePos()),upper);
+// Original 39-metre industrial siege frame; its model is built in world-scale
+// metres. Large armor faces, articulated legs, recessed vents and a bright core
+// make its silhouette and scale legible at a distance.
+let titanBody=null,titanLegs=null;
+function titanChassis(){
+  const gray='60666e',light='a6a7a0',dark='30343b',steel='737d87',red='8b4738',hot='ff864d';
+  armor(dark,[[0,14.4,0,10,7],[0,18.3,0,12.8,9.6],[0,21.2,0,13,10]],.19);
+  armor(gray,[[0,19.2,0,11.6,8.0],[0,24.1,0,17.8,11.7],[0,29.5,-.3,17.2,10.5],[0,31.2,-.38,13.9,8.3]],.22);
+  armor(light,[[0,23.4,5.0,10.6,3.6],[0,27.5,5.55,13.7,3.2],[0,30.2,4.85,11.0,2.7]],.26);
+  // Layered breastplate with a signature hexagonal reactor aperture.
+  rod([0,25.25,5.8],[0,25.25,7.10],2.36,dark,1,2.25,6);
+  rod([0,25.25,7.08],[0,25.25,7.21],1.85,red,1,1.75,6);
+  rod([0,25.25,7.22],[0,25.25,7.27],1.32,hot,3,1.24,6);
+  rod([0,25.25,7.28],[0,25.25,7.32],.67,'ffe2af',3,.64,6);
+  for(let k of [-1,1]){
+    armor(red,[[k*2.8,20.2,3.9,3.9,3.25],[k*6.45,23.5,4.9,4.6,2.7],[k*6.7,28.0,4.6,3.75,2.65]],.17);
+    for(let i=0;i<4;i++)box(k*5.1,27.4-i*.77,6.18,2.6,.30,.17,dark,1);
+    rod([k*3.3,17.5,4],[k*5.9,22.2,5.18],.37,dark,1,.32,8);
+    rod([k*4.2,18.3,4.45],[k*5.4,21.2,5.03],.40,'b6b8b3',1,.38,8);
+    // Broad shoulder armor with vertically stacked red identification panels.
+    rod([k*7.25,27.0,0],[k*12.5,27.0,0],2.65,dark,1,2.35,12);
+    armor(gray,[[k*11.7,25.0,0,7.1,8.0],[k*11.4,28.1,-.15,10.0,10.2],[k*10.7,32.6,-.7,8.9,8.9],[k*9.1,35.2,-1.0,5.5,6.5]],.24);
+    armor(light,[[k*12.0,28.2,4.1,7.3,2.0],[k*11.55,31.2,4.05,6.7,2.1],[k*10.4,33.8,3.1,4.3,1.3]],.20);
+    for(let i=0;i<3;i++){
+      box(k*(11.4+(i-1)*1.65),31.95,4.94,.58,.65,.15,i===1?'ffae65':red,i===1?3:1);
+      box(k*(11.4+(i-1)*1.65),30.7,5.18,1.1,.19,.08,dark,1);
+    }
+    // Huge forearms, hydraulic elbow and fingers. No separate projectile
+    // attachment is needed; the twin shoulder ports launch the energy volley.
+    armor(dark,[[k*12.8,22.3,.2,4.2,4.4],[k*12.5,26.7,0,5.2,5.7]]);
+    rod([k*10.1,22.1,.7],[k*15.0,22.1,.7],1.9,steel,1,1.7,12);
+    armor(red,[[k*13.4,14.7,1.0,5.4,5.7],[k*13.0,19.0,.55,6.4,7.0],[k*12.7,22.1,.45,5.3,5.9]],.21);
+    armor(light,[[k*13.3,16.3,3.82,4.6,2.0],[k*13.0,20.9,3.55,5.1,2.5]],.18);
+    for(let i=0;i<4;i++)box(k*13.0+(i-1.5)*.84,17.4,4.98,.40,1.52,.15,dark,1);
+    plate(k*13.6,11.0,1.1,4.1,3.9,4.6,dark);
+    for(let i=0;i<4;i++)plate(k*13.6+(i-1.5)*.87,11.6,3.45,.76,2.0,.80,gray);
+    plate(k*13.6-k*2.2,11.6,2.1,1.1,2.35,1.5,gray);
+    rod([k*11.1,26.2,-5.4],[k*11.1,33.1,-5.4],2.3,dark,1,2.10,10);
+    for(let j=0;j<3;j++)rod([k*11.1+(j-1)*1.02,29.7+j*.13,-4.0],[k*11.1+(j-1)*1.02,30.4+j*.13,4.9],.48,steel,1,.42,8);
+    for(let j=0;j<3;j++)rod([k*11.1+(j-1)*1.02,30.4+j*.13,4.89],[k*11.1+(j-1)*1.02,30.41+j*.13,5.04],.28,hot,3,.25,8);
+    // Back-mounted cooling stacks, clearly a different shape from normal units.
+    armor(gray,[[k*4.1,20.4,-5.0,4.9,3.4],[k*4.1,30.2,-5.8,5.1,3.7],[k*4.1,34.6,-6.0,3.2,3.1]],.18);
+    for(let i=0;i<6;i++)box(k*4.1,23.1+i*1.45,-7.87,3.15,.43,.14,dark,1);
   }
-  draw(e.home?flyer:walkers[phase],mat(wm,model),point(inv(model),eyePos()),model)}}
+  rod([0,30.4,0],[0,33.9,0],2.15,dark,1,2.3,10);
+  armor(dark,[[0,32.5,.8,4.8,4.4],[0,34.0,.5,7.5,7.0],[0,36.6,.05,7.8,7.0],[0,38.5,-.12,5.0,4.7]],.20);
+  armor(gray,[[0,34.1,.8,6.9,6.6],[0,36.9,.2,6.9,6.4],[0,38.65,-.08,4.8,4.4]],.24);
+  box(0,34.8,3.85,5.05,1.02,.42,dark);
+  box(0,35.08,4.10,4.15,.36,.12,'ffc477',3);
+  plate(0,32.95,2.85,3.7,1.75,2.7,steel);
+  for(let k of [-1,1]){
+    rod([k*2.9,36.8,.3],[k*3.2,39.2,-.15],.15,dark,1,.08,6);
+    box(k*2.7,33.2,3.65,1.25,.85,.42,red,1);
+  }
+  return upload(gl.STATIC_DRAW);
+}
+function titanLegFrames(phase){
+  const gray='60666e',light='a6a7a0',dark='30343b',red='8b4738';
+  const swing=Math.sin(phase),lift=Math.cos(phase);
+  for(const k of [-1,1]){
+    const x=k*5.4,z=k*swing*1.45,up=Math.max(0,k*lift)*.8;
+    const knee=[x,9.0+up,z*.47+1.0];
+    rod([k*4.0,17.0,0],knee,1.77,dark,1,1.55,12);
+    armor(gray,[[x,10.4+up,knee[2],5.3,5.8],[k*4.8,15.7,.25,5.9,6.2],[k*4.2,17.4,0,5.3,4.8]],.20);
+    rod([x-2.35,knee[1],knee[2]],[x+2.35,knee[1],knee[2]],1.85,dark,1,1.8,12);
+    armor(gray,[[x,2.5+up,z,5.7,5.9],[x,6.9+up,z*.64,6.65,6.0],[x,9.6+up,z*.46,5.8,5.2]],.21);
+    armor(light,[[x,3.3+up,z+2.0,5.2,3.1],[x,7.2+up,z*.64+2.5,5.1,2.7],[x,9.6+up,z*.47+2.45,4.6,2.4]],.19);
+    plate(x,knee[1]-.85,knee[2]+1.75,4.5,2.2,2.8,red);
+    for(const side of [-1,1]){
+      rod([x+side*2.65,3.0+up,z-.5],[x+side*2.45,8.7+up,z*.47],.38,dark,1,.31,8);
+      rod([x+side*2.7,6.2+up,z*.65],[x+side*2.45,8.9+up,z*.47],.35,'a6a7a0',1,.26,8);
+    }
+    plate(x,up+.06,z+1.25,7.2,2.0,9.0,dark);
+    armor(gray,[[x,up+.8,z+1.3,7.2,8.7],[x,up+2.4,z+.45,6.4,7.6],[x,up+3.25,z-.62,5.3,4.7]],.16);
+    for(let i=0;i<3;i++)plate(x+(i-1)*1.98,up+.25,z+4.55,1.71,1.45,2.4,'898987');
+  }
+  return upload(gl.STATIC_DRAW);
+}
+function titanAssets(){
+  if(!titanBody){titanBody=titanChassis();titanLegs=Array.from({length:12},(_,i)=>titanLegFrames(i*tau/12));}
+}
+function drawRobots(wm){
+  for(const e of enemies){
+    if(e.hp<=0)continue;
+    const model=mat(trans(e.pos),mat(rot(e.yaw,'y'),rot(e.bank,'z')));
+    const moving=active&&Math.hypot(e.vel[0],e.vel[2])>.25;
+    if(e.titan){
+      titanAssets();
+      const phase=moving?Math.floor(e.gait/tau*12)%12:3;
+      const upper=mat(model,trans([0,moving?Math.abs(Math.sin(phase*tau/12))*.18:0,0]));
+      draw(titanBody,mat(wm,upper),point(inv(upper),eyePos()),upper);
+      draw(titanLegs[phase],mat(wm,model),point(inv(model),eyePos()),model);
+    }else{
+      const phase=moving?Math.floor(e.gait/tau*16)%16:4;
+      if(!e.home){
+        const upper=mat(model,trans([0,moving?Math.abs(Math.sin(phase*tau/16))*.17:0,0]));
+        draw(groundChassis,mat(wm,upper),point(inv(upper),eyePos()),upper);
+      }
+      draw(e.home?flyer:walkers[phase],mat(wm,model),point(inv(model),eyePos()),model);
+    }
+  }
+}
+
 // World-space corner marks share the city's depth buffer and stereo parallax.
 function aimBrackets(enemy){
   const center=target(enemy), toPilot=sub(eyePos(),center), distance=len(toPilot);
@@ -2052,7 +2419,7 @@ function aimBrackets(enemy){
   const up=point(basis(),[0,1,0],0);
   const x=unit(cross(Math.abs(dot(up,normal))>.98?[1,0,0]:up,normal));
   const y=cross(normal,x);
-  const radius=clamp(4.65/distance,.033,.24)*distance;
+  const radius=clamp((enemy.titan?13.2:4.65)/distance,.033,enemy.titan?.36:.24)*distance;
   const thickness=distance*.0028;
   const at=(u,v,z)=>add(center,add(mul(normal,z),add(mul(x,u),mul(y,v))));
   function strip(u,v,w,h,z,color){
@@ -2072,8 +2439,8 @@ function aimBrackets(enemy){
 const particles=[],burstBuffer=gl.createBuffer();
 let burstBatch=null;
 const smoke=11,flame=12,spark=13,flash=14;
-function burst(center,destroyed=false,hull=false){
-  const size=(destroyed?1:.24)*(hull ? .21:1);
+function burst(center,destroyed=false,hull=false,multiplier=1){
+  const size=(destroyed?1:.24)*(hull ? .21:1)*multiplier;
   const random=(a,b)=>a+(b-a)*Math.random();
   const addParticle=(kind,life,radius,velocity,offset=[0,0,0],delay=0)=>{
     particles.push({kind,life,radius:radius*size,v:velocity,pos:add(center,mul(offset,size)),
@@ -2163,10 +2530,10 @@ function prepareContacts(){
   for(const enemy of enemies){
     if(enemy.hp<=0||enemy===beamLock)continue;
     const pos=target(enemy), ray=sub(pos,eye),distance=len(ray);
-    if(distance<6||distance>160||!clearPath(eye,pos))continue;
+    if(distance<6||distance>(enemy.titan?225:160)||!clearPath(eye,pos))continue;
     const normal=unit(ray),right=unit(cross(normal,up)),vertical=cross(right,normal);
     const width=Math.max(1.05,distance*.016);
-    const center=add(pos,mul(vertical,5.42+width*.9));
+    const center=add(pos,mul(vertical,(enemy.titan?17.0:5.42)+width*.9));
     const at=(x,y)=>add(center,add(mul(right,x*width),mul(vertical,y*width)));
     for(const side of [-1,1]){
       const a=at(side*.82,.55),b=at(0,-.63);
@@ -2186,10 +2553,38 @@ function movingWorld(){
   if(beamLock)aimBrackets(beamLock);
   for(const e of enemies){
     if(e.hp<=0||e.home)continue;
-    shadow(e.pos[0],.11,e.pos[2],2.94,1.56,'30363b');
-    shadow(e.pos[0]+1.65,.088,e.pos[2]+3.2,2.74,3.86,'343a3f');
+    if(e.titan){
+      shadow(e.pos[0],.14,e.pos[2],15.4,7.4,'252830');
+      shadow(e.pos[0]+6,.128,e.pos[2]+13,12.0,19.5,'30323a');
+    }else{
+      shadow(e.pos[0],.11,e.pos[2],2.94,1.56,'30363b');
+      shadow(e.pos[0]+1.65,.088,e.pos[2]+3.2,2.74,3.86,'343a3f');
+    }
   }
-for(let b of beams)rod(b.a,b.b,.09,'aaffea',3,.035);
+for(let b of beams)rod(b.a,b.b,.09,b.tint||'aaffea',3,.035);
+for(const b of bolts){
+  const tail=add(b.pos,mul(b.dir,-2.2));
+  rod(tail,b.pos,.31,'ff8d38',3,.31,9);
+  rod(add(tail,mul(b.dir,.35)),add(b.pos,mul(b.dir,.37)),.15,'fff4b7',3,.07,7);
+}
+function ring(center,radius,width,color,dashed=false){
+  const at=(r,a)=>[center[0]+r*Math.cos(a),.19,center[2]+r*Math.sin(a)];
+  for(let i=0;i<64;i++){
+    if(dashed&&i%3===1)continue;
+    const a=i*tau/64,b=(i+1)*tau/64;
+    quad(at(radius-width,a),at(radius+width,a),at(radius+width,b),at(radius-width,b),color,3);
+  }
+}
+for(const e of enemies)if(e.titan&&e.hp>0&&e.windup>0){
+  ring(e.pos,30,.24,'cc6b3c',true);
+  ring(e.pos,4+(1-e.windup/1.4)*25,.13,'e7a361',true);
+}
+for(const w of shockwaves){ring(w.pos,w.radius,.66,'ffb457');ring(w.pos,Math.max(.5,w.radius-1.65),.18,'d47c48');}
+for(const e of enemies)if(!e.titan&&e.hp>0&&t<e.dashUntil){
+  const v=unit([e.vel[0],0,e.vel[2]]);
+  const origin=add(e.pos,[0,e.home?2.7:2.5,0]);
+  rod(origin,add(origin,mul(v,-2.4)),.25,e.home?'9fdbff':'ffd591',3,.035,6);
+}
 for(let m of missiles){
   const along=d=>add(m.pos,mul(m.dir,d));
   const tail=along(-1.6),side=unit(cross(m.dir,Math.abs(m.dir[1])<.9?[0,1,0]:[1,0,0]));
@@ -2225,7 +2620,7 @@ function gauntlet(s,rest=false){
     let off=[i*.042,.071,0];
     rod(add(mix(elbow,b,.25),off),add(mix(elbow,b,.76),off),.012,piston,1,.008,6);
   }
-  const wrist=free?unit(sub(h.j[base('middle')],h.j.wrist)):[-k*.18,.07,-.98];
+  const wrist=free?weaponWrist(s):[-k*.18,.07,-.98];
   const end=add(b,mul(wrist,.13));
   rod(b,end,.082,graphite,1,.089,8);
   collar(b,end,.11,.005,.087,'d5aa62',3);
@@ -2255,6 +2650,28 @@ function gauntlet(s,rest=false){
     }
     plate(end[0]-k*.086,end[1]-.008,end[2]+.01,.05,.065,.089,piston);
   }
+  if(s==='right'&&!rest&&selectedWeapon().id!=='fists'){
+    const weapon=selectedWeapon(),axis=weaponWrist(s);
+    const at=d=>add(b,mul(axis,d));
+    const right=unit(cross(axis,Math.abs(axis[1])>.94?[1,0,0]:[0,1,0]));
+    if(weapon.id==='blade'){
+      rod(at(.08),at(.28),.085,graphite,1,.065,8);
+      rod(add(at(.23),mul(right,-.15)),add(at(.23),mul(right,.15)),.035,'a1a9b1',1,.035,8);
+      rod(at(.28),at(.96),.049,'7f89ff',3,.026,7);
+      rod(at(.30),at(1.20),.021,'e0e5ff',3,.008,6);
+      for(let k of [-1,1]){
+        const a=add(at(.31),mul(right,k*.048)),q=add(at(.91),mul(right,k*.024));
+        quad(a,q,at(1.20),at(.33),'a8b7ff',3);
+      }
+    }else{
+      const tint=weapon.id==='pulse'?'ffb968':'89f8d9';
+      rod(at(.05),at(.28),.114,graphite,1,.102,8);
+      rod(at(.24),at(.55),.083,'74838a',1,.054,8);
+      for(let k of [-1,1])rod(add(at(.15),mul(right,k*.085)),add(at(.46),mul(right,k*.082)),.023,gunmetal,1,.019,6);
+      rod(at(.50),at(.57),.061,tint,3,.052,8);
+      rod(at(.57),at(.58),.037,'182927',1,.037,8);
+    }
+  }
 }
 // Reuse the rigid arm mesh on each side while piloting. Only tracked
 // joints and free arms need new geometry for each stereo frame.
@@ -2269,8 +2686,8 @@ function cockpit() {
   }
   for (const side of sides) {
     const hand = hands[side];
-    const punching = side === 'left' && flatPunch > 0;
-    if (punching || (hand.j && !hand.held)) gauntlet(side);
+    const punching = side === flatSwingSide && flatPunch > 0;
+    if (punching || (hand.j && !hand.held) || (!session&&side==='right'&&selectedWeapon().id!=='fists')) gauntlet(side);
     else if(session) arms.push(restingArms[side]);
   }
   // Mechanical arms live outside the glass. Pilot gloves and the aiming
@@ -2295,7 +2712,7 @@ function cockpit() {
       rod(b,j[tip(f)],.009,'747482',1,.0065,6);
       collar(a,b,.77,.003,.010,tint,3);
     }
-    if (hand.gun > .1) {
+    if (hand.gun > .075&&hand.menuHover<0&&selectedWeapon().kind==='ranged') {
       const start=j[tip('index')];
       const d=beamLock ? point(inv(basis()),unit(sub(target(beamLock),world(start))),0)
                        : unit(sub(start,j[base('index')]));
@@ -2318,6 +2735,63 @@ gl.bindTexture(gl.TEXTURE_2D,tex);
 for(const key of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,key,gl.LINEAR);
 for(const key of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,key,gl.CLAMP_TO_EDGE);
 gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1024,512,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+// The same cards rendered on a small transparent texture are physically
+// anchored to the seat, just below the forward view. Index fingertip hit
+// testing uses these exact seat-space bounds in every XR frame.
+const weaponCanvas=document.createElement('canvas');
+weaponCanvas.width=1024;weaponCanvas.height=256;
+const weaponInk=weaponCanvas.getContext('2d'),weaponTex=gl.createTexture(),weaponBuf=gl.createBuffer();
+let menuPaintKey='';
+const menuVertices=[];
+for(const [a,b] of [[0,0],[0,1],[1,1],[0,0],[1,1],[1,0]])menuVertices.push((a-.5)*menu.w,menu.y+(.5-b)*menu.h,menu.z,a,b);
+gl.activeTexture(gl.TEXTURE0);
+gl.bindTexture(gl.TEXTURE_2D,weaponTex);
+for(const k of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,k,gl.LINEAR);
+for(const k of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,k,gl.CLAMP_TO_EDGE);
+gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1024,256,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+gl.bindBuffer(gl.ARRAY_BUFFER,weaponBuf);
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(menuVertices),gl.STATIC_DRAW);
+function drawWeaponIcon(ctx,i,x,y,color){
+  ctx.strokeStyle=color;ctx.lineWidth=6;ctx.lineJoin='round';ctx.lineCap='round';
+  function path(points,close=false){
+    ctx.beginPath();ctx.moveTo(x+points[0][0],y+points[0][1]);
+    for(const p of points.slice(1))ctx.lineTo(x+p[0],y+p[1]);
+    if(close)ctx.closePath();ctx.stroke();
+  }
+  if(i===0){path([[-49,-9],[7,-9],[40,-22],[49,-12],[49,7],[10,7],[-5,17],[-15,34],[-32,34],[-23,7],[-49,7]],true);path([[54,-6],[70,-6]]);}
+  if(i===1){path([[-50,-16],[27,-16],[48,-5],[48,17],[-47,17]],true);path([[-16,17],[-21,37],[-38,37],[-29,17]]);path([[4,-9],[4,10]]);path([[14,-9],[14,10]]);path([[54,3],[68,3]]);}
+  if(i===2){path([[-36,30],[-19,14],[24,-34],[52,-39],[44,-10],[-8,25],[-24,42]],true);path([[-34,12],[-11,34]]);path([[-35,31],[-46,43]]);}
+  if(i===3){path([[-45,-8],[-30,-23],[5,-23],[30,-9],[44,11],[33,33],[-17,33],[-38,17]],true);path([[-22,-19],[-10,3],[30,3]]);path([[2,-22],[12,-1]]);}
+}
+function paintWeaponHUD(){
+  const hover=Math.max(hands.left.menuHover,hands.right.menuHover),key=weaponIndex+'|'+hover;
+  if(key===menuPaintKey)return;
+  menuPaintKey=key;
+  const ctx=weaponInk;ctx.clearRect(0,0,1024,256);
+  for(let i=0;i<4;i++){
+    const x=i*256+6,selected=i===weaponIndex,focused=i===hover,color=selected?'#b7ffe8':focused?'#ffe3a1':'#a0bfd0';
+    ctx.fillStyle=selected?'rgba(18,93,86,.92)':focused?'rgba(69,69,75,.89)':'rgba(15,32,45,.79)';
+    ctx.fillRect(x,8,244,236);ctx.strokeStyle=color;ctx.lineWidth=selected||focused?5:2;ctx.strokeRect(x+2,10,240,232);
+    ctx.fillStyle=color;ctx.fillRect(x+9,17,selected?65:26,5);
+    drawWeaponIcon(ctx,i,x+122,75,color);
+    ctx.textAlign='center';ctx.fillStyle=selected?'#f0fff7':'#dbe7ee';
+    ctx.font='bold 33px monospace';ctx.fillText(weapons[i].name,x+122,171);
+    ctx.fillStyle=color;ctx.font='bold 21px monospace';ctx.fillText(selected?'EQUIPPED':weapons[i].kind==='melee'?'SWING':'BLASTER',x+122,213);
+  }
+  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,weaponTex);
+  gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,weaponCanvas);
+}
+function drawWeaponHUD(m){
+  paintWeaponHUD();att.forEach(a=>gl.disableVertexAttribArray(a));gl.useProgram(tp);
+  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,weaponTex);
+  gl.uniformMatrix4fv(tm,false,m);gl.bindBuffer(gl.ARRAY_BUFFER,weaponBuf);
+  for(const [i,n,k] of [[pa,3,0],[ua,2,12]]){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,n,gl.FLOAT,false,20,k);}
+  gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);
+  gl.drawArrays(gl.TRIANGLES,0,6);
+  gl.depthMask(true);gl.disable(gl.BLEND);
+  gl.disableVertexAttribArray(pa);gl.disableVertexAttribArray(ua);gl.useProgram(program);
+}
+
 const frost='#eaeaff', violet='#afa1ef', dim='#5b5786', mint='#89f4df', gold='#ffb783';
 function textAt(label,x,y,size,color=frost,align='center'){
   ink.textAlign=align;
@@ -2389,13 +2863,14 @@ function paintRadar(contacts,heading){
   }
   trace([[-11,-36],[0,-48],[11,-36]],mint,2);
   trace([[0,-14],[-10,10],[0,5],[10,10]],mint,1,true);
-  function marker(position,missile=false,locking=false,selected=false){
+  function marker(position,missile=false,locking=false,selected=false,titan=false){
     const [x,alt,z]=point(rot(-heading,'y'),sub(position,p.pos),0);
     const range=Math.hypot(x,z);
     const scale=r/Math.max(160,range);
     ink.save();ink.translate(x*scale,z*scale);
-    const color=missile?'#fff3b9':locking?'#ff695f':gold;
+    const color=missile?'#fff3b9':titan?'#ff7059':locking?'#ff695f':gold;
     if(missile)arc(0,0,6,color,4);
+    else if(titan){trace([[0,-15],[-14,0],[0,15],[14,0],[0,-15]],color,3);trace([[-4,-4],[4,-4],[4,4],[-4,4],[-4,-4]],color,2);}
     else if(alt>8)trace([[0,-9],[9,7],[-9,7]],color,1,true);
     else if(alt< -8)trace([[0,9],[9,-7],[-9,-7]],color,1,true);
     else trace([[0,-8],[-8,0],[0,8],[8,0]],color,1,true);
@@ -2405,7 +2880,7 @@ function paintRadar(contacts,heading){
     if(locking)arc(0,0,14,color,2.5);
     ink.restore();
   }
-  for(const enemy of contacts)marker(enemy.pos,false,enemy.lock>0,enemy===beamLock);
+  for(const enemy of contacts)marker(enemy.pos,false,enemy.lock>0,enemy===beamLock,enemy.titan);
   for(const missile of missiles)marker(missile.pos,true);
   ink.restore();
 }
@@ -2413,7 +2888,7 @@ function paintCenter(contacts,main,hint){
   face(monitors[0]);
   const degrees=(Math.round(-p.yaw*180/pi)%360+360)%360;
   textAt('HDG  '+String(degrees).padStart(3,'0')+'°',320,29,26);
-  textAt('M–07',89,48,19,violet);
+  textAt(currentLevel==='base'?'M–08':'M–07',89,48,19,violet);
   textAt('160 M',551,48,19,violet);
   for(const s of [-1,1]){
     const x=320+s*215;
@@ -2431,6 +2906,12 @@ function paintCenter(contacts,main,hint){
   textAt(String(contacts.length).padStart(2,'0'),538,198,44,gold);
   const nearest=Math.min(...contacts.map(e=>len(sub(target(e),eyePos()))));
   textAt(Number.isFinite(nearest)?Math.round(nearest)+' M':'CLEAR',538,248,22);
+  const titan=contacts.find(e=>e.titan);
+  if(titan){
+    textAt('TITAN '+Math.round(titan.hp/titan.maxHP*100)+'%',538,278,16,'#ff9974');
+    ink.fillStyle='#4c3541';ink.fillRect(484,289,108,6);
+    ink.fillStyle='#ff9165';ink.fillRect(484,289,108*titan.hp/titan.maxHP,6);
+  }
   paintRadar(contacts,p.yaw);
   const alert=threat&&mode==='play';
   const inkColor=alert?'#ff8975':frost;
@@ -2455,24 +2936,25 @@ function paintAux(screen,title,value,unitText,fraction,color,caption){
 let lastRefresh=-1,lastAlert='';
 function instrument(){
   const main=mode==='win'?levels[currentLevel].victory:mode==='lose'?'HULL DISABLED':threat||(msgUntil>t?msg:levels[currentLevel].location);
-  const key=main+p.hp+'|'+(beamLock?beamLock.id:'-')+'|'+String(active)+String(!!session)+String(comfort)+String(!!(hands.left.j||hands.right.j));
+  const key=main+p.hp+'|'+weaponIndex+'|'+(enemies.find(e=>e.titan)?.hp||0)+'|'+(beamLock?beamLock.id:'-')+'|'+String(active)+String(!!session)+String(comfort)+String(!!(hands.left.j||hands.right.j));
   if(key===lastAlert && t>=lastRefresh && (!active || t-lastRefresh<.10))return;
   lastRefresh=t;lastAlert=key;
   const contacts=enemies.filter(e=>e.hp>0);
   const hint=mode!=='play'?(session?'PINCH BOTH ORBS TO REDEPLOY':'PRESS ENTER TO REDEPLOY'):
     session?(hands.left.j||hands.right.j?(comfort?'L / DRIVE    R / SNAP TURN + LIFT':'L / DRIVE      R / STEER + LIFT'):'SHOW HANDS  /  PINCH ORBS TO PILOT'):levels[currentLevel].mission;
   const altitude=Math.round(p.pos[1]),speed=len(p.vel);
-  const charge=clamp(1-fireCD/.28,0,1);
+  const weapon=selectedWeapon(),charge=clamp(1-fireCD/weapon.cd,0,1);
   const flight=p.pos[1]>ground()+.15;
   const state=flight?(p.vel[1]>1?'CLIMB':p.vel[1]<-1?'DESCENT':'HOVER'):'GROUND';
-  const status='HULL '+p.hp+'%   ALT '+altitude+'m   CONTACTS '+contacts.length+' · '+main;
+  const titan=contacts.find(e=>e.titan);
+  const status='HULL '+p.hp+'%   ALT '+altitude+'m   CONTACTS '+contacts.length+(titan?'   TITAN '+Math.round(titan.hp/titan.maxHP*100)+'%':'')+' · '+main;
   if($('status').textContent!==status)$('status').textContent=status;
   paintCenter(contacts,main,hint);
   const height=session?eyePos()[1]-ground():altitude;
   paintAux(monitors[1],'FLIGHT',session?height.toFixed(1):height,session?'M EYE AGL':'M ALT',clamp(height/100,0,1),mint,state+'  '+Math.round(speed)+' M/S');
-  paintAux(monitors[2],'BEAM RIFLE',Math.round(charge*100)+'%','CHARGE',charge,charge===1?violet:gold,
+  paintAux(monitors[2],weapon.title,Math.round(charge*100)+'%',weapon.kind==='melee'?'RECOVERY':'CHARGE',charge,charge===1?violet:gold,
     missiles.length?'MISSILES  '+missiles.length:
-    beamLock?'LOCK  '+Math.round(len(sub(target(beamLock),eyePos())))+' M':charge===1?'READY':'CHARGING');
+    beamLock?'LOCK  '+Math.round(len(sub(target(beamLock),eyePos())))+' M':charge===1?(weapon.kind==='melee'?'SWING':'READY'):'RECOVERING');
   gl.bindTexture(gl.TEXTURE_2D,tex);
   gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,display);
 }
@@ -2678,6 +3160,7 @@ function render(projection,eyeView,worldBatch,{arms,gloves},viewport){
   if (gloves) draw(gloves,cm,localEye);
   gl.uniform1f(passLoc,0);
   panelDraw(cm);
+  if(session)drawWeaponHUD(viewProjection);
 }
 function perspective(aspect){let f=1.48;return [f/aspect,0,0,0,0,f,0,0,0,0,-1.0002,-1,0,0,-.026,0]}
 function flatFrame(now){requestAnimationFrame(flatFrame);if(session)return;document.body.classList.toggle("looking",Math.abs(p.pitch)>.05);let dt=clamp((now-last)/1000,.001,.045);last=now;tick(dt);let d=Math.min(devicePixelRatio||1,1.4),w=Math.max(1,Math.round(canvas.clientWidth*d)),h=Math.max(1,Math.round(canvas.clientHeight*d));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,w,h);gl.clear(gl.DEPTH_BUFFER_BIT);instrument();render(perspective(w/h),rot(-p.pitch,'x'),movingWorld(),cockpit())}
@@ -2688,12 +3171,15 @@ async function enter(){wake();if(session)return;$('enter').disabled=true;let s;t
 $('level').onfocus=()=>release();
 $('level').onchange=()=>{changeLevel($('level').value);$('level').blur()};
 $('enter').onclick=enter;$('help').onclick=()=>{paused=true;release();explain('')};$('close').onclick=()=>{paused=false;$('panel').hidden=true;wake();if(mode!=='play')reset()};
-function key(k,on){if(session||paused)return;if(on){active=true;wake();if(!keys[k]){if(k==='KeyH')flatHover=!flatHover;if(k==='Space'&&!flatHover&&p.pos[1]<=ground()+.12)p.vel[1]=19;if(k==='KeyQ'||k==='KeyR'){p.airRoll=flatHover||p.pos[1]>ground()+.8;rollTimer=.68;rollSide=k==='KeyQ'?1:-1}if(k==='KeyE'&&flatPunch<=0){flatPunch=.6;sound('servo');melee('left',armWorld([-.22,-.1,-.3]),armWorld([-.15,-.12,-1.6]))}if(k==='Enter'&&mode!=='play')reset()}}keys[k]=on}
+function key(k,on){if(session||paused)return;
+if(on&&['Digit1','Digit2','Digit3','Digit4'].includes(k)){setWeapon(Number(k.slice(-1))-1);return;}
+if(on){active=true;wake();if(!keys[k]){if(k==='KeyH')flatHover=!flatHover;if(k==='Space'&&!flatHover&&p.pos[1]<=ground()+.12)p.vel[1]=19;if(k==='KeyQ'||k==='KeyR'){p.airRoll=flatHover||p.pos[1]>ground()+.8;rollTimer=.68;rollSide=k==='KeyQ'?1:-1}if(k==='KeyE'&&flatPunch<=0)flatMelee(selectedWeapon().kind==='ranged');if(k==='Enter'&&mode!=='play')reset()}}keys[k]=on}
 onkeydown=e=>{if(paused||e.target?.id==='level')return;if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code))e.preventDefault();if(!e.repeat)key(e.code,true)};onkeyup=e=>key(e.code,false);onblur=()=>{if(!session)release()};
+document.querySelectorAll('[data-weapon]').forEach(b=>{b.onclick=()=>{setWeapon(weapons.findIndex(w=>w.id===b.dataset.weapon));b.blur()}});
 document.querySelectorAll('[data-key]').forEach(b=>{b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);key(b.dataset.key,true)};b.onlostpointercapture=()=>key(b.dataset.key,false)});
 let joyId=null;function joystick(e){let r=$('pad').getBoundingClientRect(),s=r.width*.34,x=(e.clientX-r.left-r.width/2)/s,y=(e.clientY-r.top-r.height/2)/s,n=Math.max(1,Math.hypot(x,y));stick=[x/n,-y/n];$('knob').style.transform='translate('+stick[0]*s+'px,'+-stick[1]*s+'px)'}
 $('pad').onpointerdown=e=>{active=true;wake();joyId=e.pointerId;$('pad').setPointerCapture(joyId);joystick(e)};$('pad').onpointermove=e=>{if(e.pointerId===joyId)joystick(e)};$('pad').onlostpointercapture=()=>{joyId=null;stick=[0,0];$('knob').style.transform=''};
-canvas.onpointerdown=e=>{drag=[e.clientX,e.clientY];active=true;wake();canvas.setPointerCapture(e.pointerId)};canvas.onpointermove=e=>{if(drag){p.yaw-=(e.clientX-drag[0])*.005;p.pitch=clamp(p.pitch-(e.clientY-drag[1])*.004,-1.15,1.15);drag=[e.clientX,e.clientY]}};canvas.onlostpointercapture=()=>drag=null;reset();
+canvas.onpointerdown=e=>{drag=[e.clientX,e.clientY];active=true;wake();canvas.setPointerCapture(e.pointerId)};canvas.onpointermove=e=>{if(drag){p.yaw-=(e.clientX-drag[0])*.005;p.pitch=clamp(p.pitch-(e.clientY-drag[1])*.004,-1.15,1.15);drag=[e.clientX,e.clientY]}};canvas.onlostpointercapture=()=>drag=null;reset();setWeapon(0);
 try{const saved=localStorage.getItem('iron-meridian.level');if(saved==='base')changeLevel(saved);}catch(e){}
 requestAnimationFrame(flatFrame);
 
