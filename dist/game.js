@@ -16,6 +16,7 @@ attribute vec3 pos,nor,col;
 attribute float style;
 uniform mat4 vp,model;
 uniform float pass;
+uniform vec2 shadowSlope;
 varying vec3 c,w,n,localPos,worldPos;
 varying float styleId;
 void main(){
@@ -23,7 +24,7 @@ void main(){
   w=pos;localPos=nor;n=mat3(model)*nor;c=col;styleId=style;
   worldPos=world;
   if(pass==1.){
-    vec2 uv=(world.xz+world.y*vec2(1.2656,2.86))/286.;
+    vec2 uv=(world.xz+world.y*shadowSlope)/286.;
     gl_Position=vec4(uv,1.-world.y*.015,1.);
   }else{
     gl_Position=vp*vec4(pos,1.);
@@ -38,21 +39,36 @@ uniform mat4 model;
 uniform mat3 seatDirection;
 uniform sampler2D grain,trees,depthMap,signs;
 uniform float pass;
-const vec3 sun=vec3(-.386,.305,-.872);
-const vec3 warm=vec3(1.,.78,.54);
-const vec3 cold=vec3(.38,.49,.64);
+uniform vec3 sun,warm,cold;
+uniform vec2 shadowSlope;
+uniform float baseLevel;
 float randomCell(vec2 cell){
   vec3 a=fract(vec3(cell.xyx)*vec3(.1031,.103,.0973));
   a+=dot(a,a.yzx+33.33);
   return fract((a.x+a.y)*a.z);
 }
 float shadeAt(vec3 p){
-  vec2 uv=(p.xz+p.y*vec2(1.2656,2.86))/572.+.5;
+  vec2 uv=(p.xz+p.y*shadowSlope)/572.+.5;
   vec2 depth=texture2D(depthMap,uv).rg;
   float height=dot(depth,vec2(128.,128./255.));
   return 1.-smoothstep(.36,1.06,height-p.y);
 }
 vec3 atmosphere(vec3 dir){
+  if(baseLevel>.5){
+    float e=max(.0,dir.y), f=max(0.,dot(dir,sun));
+    vec3 horizon=mix(vec3(.84,.32,.13),vec3(1.,.66,.29),pow(f,7.));
+    vec3 sky=mix(horizon,vec3(.38,.39,.52),smoothstep(.015,.70,e));
+    sky=mix(sky,vec3(.20,.26,.39),smoothstep(.55,1.,e));
+    vec2 uv=dir.xz/(e+.085)*vec2(.21,.34);
+    float vapor=texture2D(grain,uv+.17).g*.72+texture2D(grain,uv*2.1+.75).g*.28;
+    float cloud=smoothstep(.43,.60,vapor)*smoothstep(.02,.13,e);
+    vec3 cloudColor=mix(vec3(.23,.14,.23),vec3(.75,.25,.12),pow(f,4.));
+    cloudColor+=vec3(.44,.18,.045)*smoothstep(.44,.57,vapor)*pow(f,13.);
+    sky=mix(sky,cloudColor,cloud*.82);
+    sky+=vec3(.66,.20,.035)*pow(f,28.);
+    sky+=vec3(1.7,1.03,.38)*smoothstep(.99935,.99975,f);
+    return sky;
+  }
   float elev=max(.012,dir.y);
   float facing=max(0.,dot(dir,sun));
   vec3 clear=mix(vec3(1.,.814,.65),vec3(.225,.39,.54),smoothstep(.01,.71,elev));
@@ -171,6 +187,10 @@ void main(){
   float distanceToEye=length(eye-w);
   float haze=1.-exp(-distanceToEye*.00365);
   vec3 air=mix(vec3(.64,.71,.76),vec3(1.,.81,.62),pow(max(0.,dot(-V,sun)),5.));
+  if(baseLevel>.5){
+    air=mix(vec3(.38,.31,.36),vec3(.94,.45,.22),pow(max(0.,dot(-V,sun)),5.));
+    haze=1.-exp(-distanceToEye*.00215);
+  }
   float visibility=pass==2.?1.:shadeAt(worldPos);
   float direct=max(dot(N,sun),0.)*visibility;
   vec3 albedo=c;
@@ -214,7 +234,7 @@ void main(){
     color*=1.-.31*smoothstep(6.,7.35,lane);
   }else if(t==8.){
     vec4 grass=texture2D(grain,w.xz*.105);
-    color=vec3(.31,.35,.18)*(.48+grass.g*.7+grass.r*.3)*(cold+direct*warm*1.72);
+    color=mix(vec3(.31,.35,.18),vec3(.42,.225,.115),baseLevel)*(.48+grass.g*.7+grass.r*.3)*(cold+direct*warm*1.72);
   }else if(t==9.){
     vec4 rock=texture2D(grain,planar(w,N)*.021);
     color=mix(vec3(.19,.235,.25),vec3(.38,.386,.37),rock.g)*(.64+max(dot(sun,N),0.));
@@ -222,15 +242,23 @@ void main(){
     color*=.53+.92*rock.g;
     color=mix(color,vec3(.89,.86,.82),frost);
     haze=clamp(haze-.24+(.9-smoothstep(0.,98.,w.y))*.17,.25,.93);
+    if(baseLevel>.5){
+      color=mix(vec3(.105,.095,.14),vec3(.25,.16,.19),rock.g)*(.63+.52*max(dot(sun,N),0.));
+      haze=clamp(distanceToEye*.0007,.09,.32);
+    }
   }else{
     vec2 uv=planar(w,N);
     vec4 concrete=texture2D(grain,uv*.131);
     float mottling=.66+concrete.g*.38+concrete.r*.19;
-    if(w.y<.5&&N.y>.9){
+    if(baseLevel<.5&&w.y<.5&&N.y>.9){
       vec2 grout=abs(fract(uv*.57)-.5);
       mottling*=1.-.32*step(.484,max(grout.x,grout.y));
     }
-    color=c*(vec3(.395,.476,.566)+N.y*.075+warm*direct*1.03)*mottling;
+    if(baseLevel>.5&&w.y<.5&&N.y>.9){
+      vec2 joint=abs(fract(uv/8.)-.5);
+      mottling*=1.-.15*smoothstep(.484,.496,max(joint.x,joint.y));
+    }
+    color=c*(mix(vec3(.395,.476,.566),vec3(.39,.39,.49),baseLevel)+N.y*.075+warm*direct*1.03)*mottling;
   }
   gl_FragColor=vec4(mix(color,air,haze),1.);
 }`;
@@ -344,7 +372,7 @@ function buildFoliage(){
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,canvas);
   finishTexture();
 }
-function bakeSun(city){
+function bakeSun(city,includeDistricts=true){
   const size=Math.min(2048,gl.getParameter(gl.MAX_TEXTURE_SIZE),gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
   const map=textureUnit('depthMap',3);
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,size,size,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
@@ -366,13 +394,14 @@ function bakeSun(city){
   gl.enable(gl.DEPTH_TEST);
   gl.uniform1f(passLoc,1);
   draw(city,identity,[0,0,0]);
-  drawDistricts(identity,[0,0,0],true);
+  if(includeDistricts)drawDistricts(identity,[0,0,0],true);
   gl.uniform1f(passLoc,0);
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);
   gl.deleteFramebuffer(framebuffer);
   gl.deleteRenderbuffer(depth);
   gl.uniform1i(sampler,3);
   gl.activeTexture(gl.TEXTURE0);
+  return map;
 }
 // Three intersecting crown planes provide depth as the pilot moves past a tree.
 function parkTree(x,z,r,k){
@@ -820,7 +849,19 @@ buildFinish();
 buildFoliage();
 buildSigns();
 seed=189;
-const buildings=[],blocks=[];
+const cityBuildings=[],blocks=[];
+let buildings=cityBuildings;
+const lightLocations=Object.fromEntries(['sun','warm','cold','shadowSlope','baseLevel'].map(n=>[n,gl.getUniformLocation(program,n)]));
+function levelLighting(base){
+  const sun=base?unit([-.43,.23,-.87]):[-.386,.305,-.872];
+  gl.useProgram(program);
+  gl.uniform3fv(lightLocations.sun,sun);
+  gl.uniform3fv(lightLocations.warm,base?[1.30,.76,.40]:[1.,.78,.54]);
+  gl.uniform3fv(lightLocations.cold,base?[.43,.42,.57]:[.38,.49,.64]);
+  gl.uniform2fv(lightLocations.shadowSlope,[-sun[0]/sun[1],-sun[2]/sun[1]]);
+  gl.uniform1f(lightLocations.baseLevel,base?1:0);
+}
+levelLighting(false);
 box(0,-1,0,1400,1,1400,'525f6a',6);
 function plantPark(x,z){
   if(x!==-32||z!==-32){
@@ -889,8 +930,326 @@ for(const block of blocks){
   streetscape(block);
   block.batch=upload(gl.STATIC_DRAW);
 }
-bakeSun(city);
+const cityDepth=bakeSun(city);
 for(let i=0;i<64;i++)for(let j=0;j<12;j++){let v=(i,j)=>[Math.cos(j*pi/12-pi/2)*Math.cos(i*tau/64),Math.sin(j*pi/12-pi/2),Math.cos(j*pi/12-pi/2)*Math.sin(i*tau/64)],a=v(i,j),b=v(i+1,j),c=v(i+1,j+1),d=v(i,j+1);for(let q of [a,b,c,a,c,d])mesh.push(...mul(q,650),...q,1,1,1,4)}const sky=upload(gl.STATIC_DRAW);
+// Cinder Basin: a fictional aerospace support compound built from lightweight,
+// batched geometry. Ground collision and cover use the same footprints as
+// the city; map changes only occur outside an immersive session.
+const levels={
+  city:{spawn:[0,0,36],contacts:[[0,-12,0],[2,-72,30],[64,-55,0],[-64,-3,0],[2,-138,50],[-63,-125,36]],mission:'M-07 / SUNDOWN PATROL',location:'CENTRAL AVENUE',victory:'DISTRICT SECURED'},
+  base:{spawn:[0,0,155],contacts:[[0,94,0],[48,39,0],[-48,-14,0],[111,-24,28],[-4,-104,44],[115,-134,20]],mission:'M-08 / CINDER BASIN',location:'CINDER BASIN',victory:'COMPOUND SECURED'}
+};
+let currentLevel='city',baseWorld=null;
+function buildBase(){
+  const savedSeed=seed;seed=4802;
+  const solids=[],slate='555f70',navy='3e4c5d',trim='a9a39a',roof='b9a593',concrete='9c9290',sand='765649';
+  function slab(x,z,w,d,tint=concrete,y=.025){box(x,y,z,w,.045,d,tint);}
+  function mark(x,z,w,d,tint='dfcaaa'){box(x,.091,z,w,.016,d,tint);}
+  function structure(x,z,w,d,h){solids.push([x,z,w,d,h]);}
+  function windowBand(x,z,w,d,y,h){
+    for(let i of [-1,1]){
+      box(x,y,z+i*(d/2+.035),w-1.1,h,.075,'293c4d',1);
+      box(x+i*(w/2+.035),y,z,.075,h,d-1.1,'293c4d',1);
+      for(let a=-w/2+2;a<w/2-1;a+=2.4){
+        box(x+a,y,z+i*(d/2+.085),.085,h,.095,trim);
+        if(rand()>.89)box(x+a+.42,y+.16,z+i*(d/2+.093),.66,h*.52,.04,'d7b48a',3);
+      }
+      for(let a=-d/2+2;a<d/2-1;a+=2.4){
+        box(x+i*(w/2+.085),y,z+a,.095,h,.085,trim);
+        if(rand()>.91)box(x+i*(w/2+.093),y+.16,z+a+.45,.04,h*.54,.65,'d7b48a',3);
+      }
+    }
+  }
+  function hvac(x,y,z,w=3,d=2.5){
+    box(x,y,z,w,1.1,d,'73777a',1);
+    box(x,y+1.1,z,w+.12,.13,d+.12,'aaa7a0');
+    for(let j=0;j<4;j++)box(x-w*.32+j*w*.21,y+1.24,z,.16,.06,d*.7,'454e59',1);
+    box(x+w/2+.03,y+.36,z,.08,.44,d*.68,navy);
+  }
+  const chars={
+    'A':['01110','10001','10001','11111','10001','10001','10001'],
+    'B':['11110','10001','10001','11110','10001','10001','11110'],
+    'C':['01111','10000','10000','10000','10000','10000','01111'],
+    'D':['11110','10001','10001','10001','10001','10001','11110'],
+    'E':['11111','10000','10000','11110','10000','10000','11111'],
+    'G':['01111','10000','10000','10111','10001','10001','01111'],
+    'H':['10001','10001','10001','11111','10001','10001','10001'],
+    'I':['11111','00100','00100','00100','00100','00100','11111'],
+    'K':['10001','10010','10100','11000','10100','10010','10001'],
+    'L':['10000','10000','10000','10000','10000','10000','11111'],
+    'M':['10001','11011','10101','10101','10001','10001','10001'],
+    'N':['10001','11001','10101','10011','10001','10001','10001'],
+    'O':['01110','10001','10001','10001','10001','10001','01110'],
+    'P':['11110','10001','10001','11110','10000','10000','10000'],
+    'R':['11110','10001','10001','11110','10100','10010','10001'],
+    'S':['01111','10000','10000','01110','00001','00001','11110'],
+    'T':['11111','00100','00100','00100','00100','00100','00100'],
+    'U':['10001','10001','10001','10001','10001','10001','01110'],
+    'W':['10001','10001','10001','10101','10101','11011','10001'],
+    'Y':['10001','10001','01010','00100','00100','00100','00100'],
+    '0':['01110','10001','10011','10101','11001','10001','01110'],
+    '1':['00100','01100','00100','00100','00100','00100','01110'],
+    '2':['01110','10001','00001','00010','00100','01000','11111'],
+    '3':['11110','00001','00001','01110','00001','00001','11110'],
+    '8':['01110','10001','10001','01110','10001','10001','01110']
+  };
+  // South-facing architectural identification, and runway stencils.
+  function label(text,x,y,z,size=.23,ground=false){
+    const w=(text.length*6-1)*size, h=7*size;
+    if(!ground)box(x,y-h*.18,z,w+.7,h*1.36,.12,navy);
+    for(let n=0;n<text.length;n++){
+      const glyph=chars[text[n]];if(!glyph)continue;
+      for(let r=0;r<7;r++)for(let c=0;c<5;c++)if(glyph[r][c]==='1'){
+        const X=x-w/2+(n*6+c+.5)*size;
+        if(ground){const Z=z+(r-3)*size;quad([X-size*.47,.104,Z+size*.47],[X+size*.47,.104,Z+size*.47],[X+size*.47,.104,Z-size*.47],[X-size*.47,.104,Z-size*.47],'eee3ce',0);}
+        else{const Y=y+(6-r)*size;box(X,Y,z+.071,size*.93,size*.93,.019,'eae3cd',3);}
+      }
+    }
+  }
+  // Distinct three- and four-storey operations buildings, with shallow roof
+  // setbacks, window ribbons, entrance canopies and mechanical penthouses.
+  function office(x,z,w,d,h,name){
+    slab(x,z,w+5,d+5,'b1a7a0');
+    box(x,0,z,w,h,d,slate);
+    box(x,0,z,w+.15,.65,d+.15,navy);
+    for(let y=1.4;y<h-1.7;y+=3.4)windowBand(x,z,w,d,y,1.32);
+    box(x,h-.25,z,w+.7,.68,d+.7,roof);
+    box(x,h+.43,z,w+.7,.25,.32,trim);
+    for(let i of [-1,1]){
+      box(x+i*(w*.5+.12),h+.43,z,.24,.25,d+.35,trim);
+      box(x,h+.43,z+i*(d*.5+.12),w+.35,.25,.24,trim);
+    }
+    hvac(x-w*.23,h+.43,z-d*.16,3.6,2.7);
+    hvac(x+w*.19,h+.43,z+d*.20,3,2.2);
+    box(x,0,z+d/2+.14,4.8,3.2,.4,navy,1);
+    box(x,3.15,z+d/2+1.2,6,.35,2.5,trim);
+    for(let i of [-1,1])box(x+i*2.6,.08,z+d/2+2,.23,3.1,.23,navy);
+    label(name,x,h-1.17,z+d*.5+.16,.20);
+    structure(x,z,w+.7,d+.7,h+.7);
+  }
+  function hangar(x,z,w,d,h,name){
+    const sideH=h*.60, rise=h-sideH, N=18;
+    slab(x,z,w+8,d+14,'a59b93');
+    // Arched steel roof, alternating standing seams and closed end walls.
+    box(x-w/2+.25,0,z,.50,sideH,d,slate);
+    box(x+w/2-.25,0,z,.50,sideH,d,slate);
+    box(x,0,z-d/2,w,sideH,.36,slate);
+    box(x,0,z+d/2,w,sideH,.36,slate);
+    const A=i=>{const a=i*pi/N;return [x-w/2*Math.cos(a),sideH+rise*Math.sin(a)]};
+    for(let i=0;i<N;i++){
+      const [xa,ya]=A(i),[xb,yb]=A(i+1);
+      quad([xa,ya,z-d/2],[xa,ya,z+d/2],[xb,yb,z+d/2],[xb,yb,z-d/2],i%3===0?'777f85':'929398',1);
+      if(i%2===0)rod([xa,ya+.11,z-d/2],[xa,ya+.11,z+d/2],.092,'aab0ac',1,.092,5);
+      quad([xa,sideH,z+d/2+.024],[xb,sideH,z+d/2+.024],[xb,yb,z+d/2+.024],[xa,ya,z+d/2+.024],navy);
+      quad([xb,sideH,z-d/2-.024],[xa,sideH,z-d/2-.024],[xa,ya,z-d/2-.024],[xb,yb,z-d/2-.024],slate);
+    }
+    const doorW=w*.81;
+    box(x,.12,z+d/2+.22,doorW,sideH*.87,.20,navy,1);
+    for(let i=-doorW/2+.6;i<doorW/2;i+=1.25)box(x+i,.18,z+d/2+.36,.10,sideH*.84,.09,'7e8a92',1);
+    box(x,sideH*.88,z+d/2+.52,doorW+1,.32,.5,'b4a290');
+    label(name,x,sideH+1.0,z+d/2+.17,.26);
+    for(let i of [-1,1]){
+      box(x+i*(w/2-1.7),sideH*.87,z+d/2+.45,.75,.27,.60,'ffe0a2',3);
+      box(x+i*(w*.5+.1),0,z,.28,sideH*.91,.5,trim);
+    }
+    structure(x,z,w,d+.8,h);
+  }
+  function tank(x,z,r,h){
+    rod([x,.07,z],[x,h,z],r,'777e83',1,r,20);
+    rod([x,h,z],[x,h+.65,z],r,'8e9394',1,r*.80,20);
+    for(let y of [.6,h*.63,h-.16])rod([x,y,z],[x,y+.12,z],r+.08,'bbab97',1,r+.08,20);
+    rod([x,h+.65,z],[x,h+1.1,z],.28,'bec4c3',1);
+    for(let y=.4;y<h;y+=.65)box(x+r+.12,y,z,.32,.08,.50,trim,1);
+    for(let dz of [-.25,.25])box(x+r+.17,.15,z+dz,.075,h+.2,.075,trim,1);
+    structure(x,z,2*r,2*r,h+.65);
+  }
+  function container(x,z,w=5.7,d=2.8,tint='86634e'){
+    box(x,0,z,w,2.45,d,tint,1);
+    for(let i=-w/2+.28;i<w/2;i+=.42)for(let side of [-1,1])box(x+i,.16,z+side*(d/2+.07),.07,2.1,.09,trim,1);
+    box(x,2.45,z,w+.07,.09,d+.07,trim);
+    structure(x,z,w,d,2.54);
+  }
+  function lamp(x,z,h=7){
+    box(x,0,z,1.0,.24,1,'8e8880');
+    rod([x,.24,z],[x,h,z],.13,'656b71',1,.08,7);
+    rod([x,h-.05,z],[x,h-.05,z-.9],.085,'656b71',1);
+    box(x,h-.13,z-.91,.65,.22,.48,navy,1);
+    box(x,h-.17,z-.91,.49,.09,.36,'ffe1a4',3);
+  }
+  function desertTree(x,z,h){
+    rod([x,.2,z],[x,h*.74,z],.16,'795b42',0,.07,6);
+    for(let i=0;i<4;i++){
+      let a=i*tau/4+rand()*.7, o=[x+Math.cos(a)*.77,h*.76+rand()*.55,z+Math.sin(a)*.77];
+      rod([x,h*.47,z],o,.09,'795b42',0,.045,5);
+      ball(o,.68+rand()*.26,['99794e','826743','b08a53','786a45'][i],0);
+    }
+    ball([x,h*.91,z],.85,'94764a');
+  }
+  function transport(x,z,sz=1){
+    // Fictional compact cargo tilt-jet; one solid hull and two broad nacelles.
+    const Y=.4, f=(a,b,c)=>[x+a*sz,Y+b*sz,z+c*sz];
+    const hull='7b8790',dark='3d4855',panels='a3aaa7';
+    function face(a,b,c,d,t,s=1){quad(f(...a),f(...b),f(...c),f(...d),t,s);}
+    const ring=(w,y0,y1,z0)=>[[-w,y0,z0],[-w*.8,y1,z0],[w*.8,y1,z0],[w,y0,z0]];
+    const rings=[ring(.8,1.4,2.1,-7.6),ring(2.85,1.5,3.55,-4.5),ring(3.25,1.5,3.75,2.5),ring(1.65,1.6,2.8,6.8)];
+    for(let i=0;i<rings.length-1;i++)for(let k=0;k<4;k++){
+      let j=(k+1)%4;
+      face(rings[i][k],rings[i+1][k],rings[i+1][j],rings[i][j],k===1?panels:hull);
+    }
+    face(...rings[0],dark);
+    face(...rings[3].slice().reverse(),dark);
+    for(let side of [-1,1]){
+      // Lifting wing and tilt-jet pods.
+      face([side*2.7,2.5,-1.9],[side*7.2,2.5,.2],[side*7.2,2.5,3.4],[side*2.7,2.5,4],panels);
+      face([side*2.7,2.25,4],[side*7.2,2.25,3.4],[side*7.2,2.25,.2],[side*2.7,2.25,-1.9],dark);
+      rod(f(side*6.1,2.25,-1.1),f(side*6.1,2.25,4.45),1.28*sz,hull,1,1.05*sz,10);
+      rod(f(side*6.1,2.25,-1.12),f(side*6.1,2.25,-1.22),1.03*sz,dark,1,.77*sz,10);
+      rod(f(side*6.1,2.25,4.38),f(side*6.1,2.25,4.62),.81*sz,dark,1,.69*sz,10);
+      box(x+side*6.1*sz,Y+.68*sz,z+1.9*sz,.35*sz,1.06*sz,.54*sz,dark,1);
+      box(x+side*6.1*sz,.04,z+1.9*sz,1.5*sz,.36*sz,2.2*sz,navy,1);
+      box(x+side*2.2*sz,.04,z-4.2*sz,.85*sz,1.15*sz,1.34*sz,navy,1);
+      box(x+side*2.9*sz,Y+2.91*sz,z-2.8*sz,.12*sz,.20*sz,2.2*sz,'718a98',1);
+      face([side*.57,2.1,-7.54],[side*2.24,3.47,-4.53],[side*2.08,3.36,-4.19],[side*.43,2.07,-7.40],'3c566f');
+    }
+    structure(x,z,14.7*sz,15*sz,Y+3.75*sz);
+  }
+  function planting(x,z,w,d){
+    slab(x,z,w+.65,d+.65,'b8a18f');
+    box(x,.07,z,w,.14,d,sand,8);
+    for(let i=0;i<Math.floor(w*d/5);i++){
+      const X=x+(rand()-.5)*(w-1), Z=z+(rand()-.5)*(d-1),R=.30+rand()*.75;
+      rod([X,.23,Z],[X,.23+R*.6,Z],R*.7,['9b6c42','6d5a3e','544f40','9f814b'][i%4],0,R*.44,5);
+      if(i%8===0)rod([X,.23,Z],[X,1.7+R,Z],.12,'655347',0,.06,5);
+    }
+    if(w>20)for(let i=-w/2+4;i<w/2-2;i+=11)desertTree(x+i,z,3.2+rand()*1.4);
+  }
+  box(0,-1,0,1400,1,1400,'5f4d46');
+  slab(0,0,392,392,'a59b92',-.04);
+  // Wide primary access route and apron. No city-sized tower blocks.
+  slab(0,0,20,382,'6f7079');
+  slab(-34,65,312,12,'6f7079',.032);
+  slab(-34,-58,312,15,'6f7079',.032);
+  slab(0,128,170,11,'70717a',.031);
+  slab(-80,0,11,253,'75727a',.017);
+  for(let z=-179;z<180;z+=11)mark(0,z,.20,6,'d3b478');
+  for(let x=-180;x<99;x+=11){mark(x,65,5,.17,'d3b478');mark(x,-58,5,.17,'d3b478');}
+  for(let z=-168;z<166;z+=16){mark(-9.65,z,.13,12);mark(9.65,z,.13,12);}
+  // Broad runway / VTOL flight strip to the east, with taxi spur and lamps.
+  slab(125,0,54,370,'615f67',.031);
+  for(let x of [99.0,151.0])mark(x,0,.44,357);
+  for(let z=-158;z<=158;z+=18)mark(125,z,.65,10,'eee3ce');
+  for(let end of [-1,1]){
+    for(let i=0;i<8;i++)mark(125+(i<4?-1:1)*(5.2+Math.abs(i%4)*3.2),end*166,1.35,9,'eee3ce');
+    label(end===1?'18':'01',125,end*151,1.15,true);
+  }
+  for(let z=-177;z<180;z+=12)for(let x of [97.6,152.4]){
+    box(x,.085,z,.5,.18,.5,navy);
+    box(x,.26,z,.29,.17,.29,'a1d6ef',3);
+  }
+  slab(69,-58,58,16,'787276',.038);
+  for(let x=26;x<99;x+=9)mark(x,-58,5,.31,'d9b267');
+  // Administration and mission control. Open avenues provide combat lanes.
+  office(-53,111,47,19,11.0,'OPS');
+  office(54,108,43,22,10.5,'ADMIN');
+  office(-50,35,34,21,13.9,'CONTROL');
+  office(47,12,33,24,10.5,'COMMS');
+  office(-126,31,52,21,9.4,'DEPOT');
+  office(-114,103,26,29,10.7,'CREW');
+  office(-135,-6,32,13,6.5,'STORE');
+  office(-53,-29,31,12,6.5,'ENERGY');
+  // Tall control cab with panoramic windows and an external stair core.
+  office(81,42,13,13,17.3,'TOWER');
+  box(81,18.1,42,17.6,3.9,17.6,navy,1);
+  windowBand(81,42,17.6,17.6,19.05,1.85);
+  box(81,22.0,42,18.3,.55,18.3,roof);
+  rod([81,22.55,42],[81,25.6,42],.13,trim,1,.07,7);
+  ball([81,25.6,42],.25,'ffb87d',3);
+  structure(81,42,17.6,17.6,22.55);
+  // Cargo staging stands, north of the taxi spur.
+  slab(42,-83,48,24,'8b8383',.028);
+  for(let x of [29,55]){
+    mark(x,-83,.22,18,'d8c18d');
+    mark(x,-74,16,.22,'d8c18d');
+    transport(x,-83,x===29?.96:.78);
+  }
+  // Western maintenance hangars and north-side service annexes.
+  hangar(-133,-102,42,41,14.5,'HANGAR 1');
+  hangar(-65,-112,43,44,15.3,'HANGAR 2');
+  hangar(-131,-159,51,34,13.8,'HANGAR 3');
+  office(-57,-168,40,19,6.9,'REPAIR');
+  for(let x of [-169,-160,-151])container(x,-36,7,3.4,'7e6a56');
+  for(let x of [-166,-154,-142])container(x,-29,9,3.5,'787d83');
+  // Fuel yard at the northeast. The tanks and pipe racks break line of sight.
+  slab(55,-135,62,55,'958c86');
+  for(let x of [40,60,78])for(let z of [-119,-145])tank(x,z,6.2,10.4);
+  for(let x of [31,87])for(let z of [-150,-109])box(x,0,z,.35,3.2,.35,navy);
+  for(let z of [-150,-109]){
+    rod([31,3.0,z],[87,3.0,z],.40,'a4a5a1',1);
+    for(let x of [40,60,78])rod([x,3,z],[x,3,z+(z<-130?5:-10)],.28,'747983',1);
+  }
+  for(let x of [26,88])guardrail(x,-135,55,false);
+  for(let z of [-162,-108])guardrail(55,z,61,true);
+  // Circular radar station near the northern apron. Distinctive dish landmark.
+  const X=-13,Z=-157;
+  rod([X,0,Z],[X,3,Z],5.2,'767b81',1,4.0,16);
+  rod([X,3,Z],[X,18,Z],1.0,'7f878d',1,.7,12);
+  rod([X,17.5,Z],[X,19,Z],3.3,'a8a49a',1,2.2,12);
+  const dishCenter=[X,20.1,Z], normal=unit([.21,.52,.82]);
+  const u=unit(cross(normal,[0,1,0])),v=cross(normal,u);
+  const dish=(r,a)=>add(dishCenter,add(mul(normal,1.9*(r/6)**2),add(mul(u,r*Math.cos(a)),mul(v,r*Math.sin(a)))));
+  for(let i=0;i<5;i++)for(let j=0;j<24;j++){
+    let a=j*tau/24,b=(j+1)*tau/24,r=i*1.2,R=r+1.2;
+    quad(dish(r,a),dish(R,a),dish(R,b),dish(r,b),j%2?'9ba29f':'adb0a7',1);
+    if(i===4)rod(dish(R,a),dish(R,b),.12,navy,1,.12,5);
+  }
+  const focus=add(dishCenter,mul(normal,4.1));
+  for(let i=0;i<3;i++)rod(dish(5.6,i*tau/3),focus,.11,'747d83',1);
+  ball(focus,.38,'d1b997',1);
+  structure(X,Z,10.5,10.5,19.0);
+  // Two landing pads, room for aerial engagements over the central apron.
+  for(let [x,z] of [[-21,-91],[44,-30]]){
+    slab(x,z,25,25,'77747b');
+    for(let i=0;i<48;i++){
+      const a=i*tau/48,b=(i+1)*tau/48,r=10.4,R=10.8;
+      const pt=(rad,angle)=>[x+rad*Math.cos(angle),.107,z+rad*Math.sin(angle)];
+      quad(pt(r,b),pt(R,b),pt(R,a),pt(r,a),'d6bd8b');
+    }
+    mark(x-3,z,.9,9,'e1cfa8');mark(x+3,z,.9,9,'e1cfa8');mark(x,z,6,.9,'e1cfa8');
+  }
+  // Desiccated landscape in bounded planting beds, and perimeter illumination.
+  for(const [x,z,w,d] of [[-52,87,36,7],[53,87,32,7],[-42,9,23,8],[-125,58,45,7],[-119,140,45,6],[48,145,36,7],[-49,145,33,7],[-166,3,8,36],[83,26,7,42]])planting(x,z,w,d);
+  for(let z=-175;z<180;z+=24)lamp(-13,z,6.4);
+  for(let x=-168;x<96;x+=28)lamp(x,72,6.5);
+  // A low service perimeter, with repeated panels silhouetted by the sunset.
+  for(let a=-186;a<187;a+=12)for(let side of [-1,1]){
+    box(a,.06,side*190,11.6,.44,.55,slate);
+    box(side*190,.06,a,.55,.44,11.6,slate);
+    box(a,.48,side*190,.18,2.2,.18,navy);
+    box(side*190,.48,a,.18,2.2,.18,navy);
+    box(a,.62,side*190,11.5,.09,.08,navy);
+    box(a,2.50,side*190,11.5,.09,.08,navy);
+    box(side*190,.62,a,.08,.09,11.5,navy);
+    box(side*190,2.50,a,.08,.09,11.5,navy);
+  }
+  ridges();
+  const batch=upload(gl.STATIC_DRAW);seed=savedSeed;
+  return {batch,solids,depth:bakeSun(batch,false)};
+}
+function changeLevel(name){
+  if(session||!levels[name]){$('level').value=currentLevel;return;}
+  if(name===currentLevel)return;
+  const base=name==='base';
+  levelLighting(base);
+  if(base&&!baseWorld)baseWorld=buildBase();
+  buildings=base?baseWorld.solids:cityBuildings;
+  gl.activeTexture(gl.TEXTURE3);
+  gl.bindTexture(gl.TEXTURE_2D,base?baseWorld.depth:cityDepth);
+  gl.activeTexture(gl.TEXTURE0);
+  currentLevel=name;$('level').value=name;$('mission').textContent=levels[name].mission;
+  try{localStorage.setItem('iron-meridian.level',name);}catch(e){}
+  reset();lastRefresh=-1;lastAlert='';paused=false;$('panel').hidden=true;
+}
+
 // Relative to the seated eye position, in metres. Grabs and rendering share these centres.
 const homes = {left: [-.20, -.32, -.29], right: [.20, -.32, -.29]};
 const sides = ['left', 'right'];
@@ -1316,7 +1675,7 @@ let hands={left:freshHand(),right:freshHand()};
 function release(){beamLock=null;hands={left:freshHand(),right:freshHand()};keys={};stick=[0,0];drag=null;$('knob').style.transform=''}
 function reset(){
   particles.length=0;burstBatch=null;strideDistance=jetTime=0;
-  p={pos:[0,0,36],vel:[0,0,0],yaw:0,pitch:0,bank:0,hp:100};enemies=[[0,-12,0],[2,-72,30],[64,-55,0],[-64,-3,0],[2,-138,50],[-63,-125,36]].map(([x,z,y],i)=>({pos:[x,y,z],home:y,hp:3,cd:3+i,lock:0,id:i}));missiles=[];beams=[];t=0;active=false;mode='play';fireCD=0;meleeCD={left:0,right:0};threat='';alertClock=0;flatHover=false;rollTimer=flatPunch=0;rollSide=1;msgUntil=0;release()}
+  p={pos:levels[currentLevel].spawn.slice(),vel:[0,0,0],yaw:0,pitch:0,bank:0,hp:100};enemies=levels[currentLevel].contacts.map(([x,z,y],i)=>({pos:[x,y,z],home:y,hp:3,cd:3+i,lock:0,id:i}));missiles=[];beams=[];t=0;active=false;mode='play';fireCD=0;meleeCD={left:0,right:0};threat='';alertClock=0;flatHover=false;rollTimer=flatPunch=0;rollSide=1;msgUntil=0;release()}
 function tell(s){msg=s;msgUntil=t+1.5}
 function blocked(v,r=0){return buildings.some(([x,z,w,d,h])=>Math.abs(v[0]-x)<w/2+r&&Math.abs(v[2]-z)<d/2+r&&v[1]<h-.05)}
 function ground(){let h=0;for(let [x,z,w,d,H] of buildings)if(Math.abs(p.pos[0]-x)<w/2+1.2&&Math.abs(p.pos[2]-z)<d/2+1.2&&p.pos[1]>=H-.07)h=Math.max(h,H);return h}
@@ -1340,7 +1699,7 @@ function hurt(e,n,pointOfHit=target(e)){
   sound(destroyed?'blast':'strike',center);
   tell(destroyed?'CONTACT DOWN':'HIT');
   if(enemies.every(a=>a.hp<=0)){
-    mode='win';missiles=[];threat='';tell('DISTRICT SECURED');
+    mode='win';missiles=[];threat='';tell(levels[currentLevel].victory);
   }
 }
 // The beam tracks an enemy, never the camera. Use the same world-space
@@ -2095,13 +2454,13 @@ function paintAux(screen,title,value,unitText,fraction,color,caption){
 }
 let lastRefresh=-1,lastAlert='';
 function instrument(){
-  const main=mode==='win'?'DISTRICT SECURED':mode==='lose'?'HULL DISABLED':threat||(msgUntil>t?msg:'CENTRAL AVENUE');
+  const main=mode==='win'?levels[currentLevel].victory:mode==='lose'?'HULL DISABLED':threat||(msgUntil>t?msg:levels[currentLevel].location);
   const key=main+p.hp+'|'+(beamLock?beamLock.id:'-')+'|'+String(active)+String(!!session)+String(comfort)+String(!!(hands.left.j||hands.right.j));
   if(key===lastAlert && t>=lastRefresh && (!active || t-lastRefresh<.10))return;
   lastRefresh=t;lastAlert=key;
   const contacts=enemies.filter(e=>e.hp>0);
   const hint=mode!=='play'?(session?'PINCH BOTH ORBS TO REDEPLOY':'PRESS ENTER TO REDEPLOY'):
-    session?(hands.left.j||hands.right.j?(comfort?'L / DRIVE    R / SNAP TURN + LIFT':'L / DRIVE      R / STEER + LIFT'):'SHOW HANDS  /  PINCH ORBS TO PILOT'):'M-07   /   SUNDOWN PATROL';
+    session?(hands.left.j||hands.right.j?(comfort?'L / DRIVE    R / SNAP TURN + LIFT':'L / DRIVE      R / STEER + LIFT'):'SHOW HANDS  /  PINCH ORBS TO PILOT'):levels[currentLevel].mission;
   const altitude=Math.round(p.pos[1]),speed=len(p.vel);
   const charge=clamp(1-fireCD/.28,0,1);
   const flight=p.pos[1]>ground()+.15;
@@ -2277,8 +2636,8 @@ function render(projection,eyeView,worldBatch,{arms,gloves},viewport){
   const localEye=session?point(inv(eyeView),[0,0,0]):[0,0,0];
   gl.useProgram(program);
   gl.enable(gl.DEPTH_TEST);
-  draw(city,wm,origin);
-  drawDistricts(wm,origin);
+  draw(currentLevel==='base'?baseWorld.batch:city,wm,origin);
+  if(currentLevel==='city')drawDistricts(wm,origin);
   gl.uniform1f(passLoc,3);
   drawRobots(wm);
   gl.uniform1f(passLoc,0);
@@ -2326,10 +2685,15 @@ let restarting=false;function xrFrame(now,frame){let s=frame.session;if(s!==sess
 headRight=point(mat(inv(seat),pose.transform.matrix),[1,0,0],0);
 readHands(frame,dt);if(mode!=='play'&&hands.left.held&&hands.right.held&&!restarting){reset();restarting=true}else if(!hands.left.held&&!hands.right.held)restarting=false;tick(dt);gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);gl.clear(gl.DEPTH_BUFFER_BIT);instrument();let worldBatch=movingWorld(),cockpitBatch=cockpit();for(let v of pose.views){let r=layer.getViewport(v);gl.viewport(r.x,r.y,r.width,r.height);render(v.projectionMatrix,mat(v.transform.inverse.matrix,seat),worldBatch,cockpitBatch,r)}}
 async function enter(){wake();if(session)return;$('enter').disabled=true;let s;try{if(!navigator.xr||!await navigator.xr.isSessionSupported('immersive-vr'))throw Error('Open this link directly in Meta Quest Browser on your headset to enter immersive VR.');s=await navigator.xr.requestSession('immersive-vr',{requiredFeatures:['hand-tracking'],optionalFeatures:['local-floor']});await gl.makeXRCompatible();layer=new XRWebGLLayer(s,gl,{alpha:false,framebufferScaleFactor:.86});s.updateRenderState({baseLayer:layer,depthNear:.025,depthFar:900});ref=await s.requestReferenceSpace('local');ref.onreset=()=>{calibrated=false;release();stabilizeSeat()};session=s;stabilizeSeat();seat=null;calibrated=false;paused=false;release();$('panel').hidden=true;last=performance.now();s.addEventListener('end',()=>{session=null;headRight=[1,0,0];ref=seat=layer=null;release();paused=true;explain('VR session ended. Return to the cockpit or enter VR again.');last=performance.now()},{once:true});s.requestAnimationFrame(xrFrame)}catch(e){if(s&&s!==session)await s.end().catch(()=>{});explain(e.name==='NotSupportedError'?'Hand tracking is required. Enable it in Quest settings, put the controllers down, and try again.':e.message)}finally{$('enter').disabled=false}}
+$('level').onfocus=()=>release();
+$('level').onchange=()=>{changeLevel($('level').value);$('level').blur()};
 $('enter').onclick=enter;$('help').onclick=()=>{paused=true;release();explain('')};$('close').onclick=()=>{paused=false;$('panel').hidden=true;wake();if(mode!=='play')reset()};
 function key(k,on){if(session||paused)return;if(on){active=true;wake();if(!keys[k]){if(k==='KeyH')flatHover=!flatHover;if(k==='Space'&&!flatHover&&p.pos[1]<=ground()+.12)p.vel[1]=19;if(k==='KeyQ'||k==='KeyR'){p.airRoll=flatHover||p.pos[1]>ground()+.8;rollTimer=.68;rollSide=k==='KeyQ'?1:-1}if(k==='KeyE'&&flatPunch<=0){flatPunch=.6;sound('servo');melee('left',armWorld([-.22,-.1,-.3]),armWorld([-.15,-.12,-1.6]))}if(k==='Enter'&&mode!=='play')reset()}}keys[k]=on}
-onkeydown=e=>{if(paused)return;if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code))e.preventDefault();if(!e.repeat)key(e.code,true)};onkeyup=e=>key(e.code,false);onblur=()=>{if(!session)release()};
+onkeydown=e=>{if(paused||e.target?.id==='level')return;if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code))e.preventDefault();if(!e.repeat)key(e.code,true)};onkeyup=e=>key(e.code,false);onblur=()=>{if(!session)release()};
 document.querySelectorAll('[data-key]').forEach(b=>{b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);key(b.dataset.key,true)};b.onlostpointercapture=()=>key(b.dataset.key,false)});
 let joyId=null;function joystick(e){let r=$('pad').getBoundingClientRect(),s=r.width*.34,x=(e.clientX-r.left-r.width/2)/s,y=(e.clientY-r.top-r.height/2)/s,n=Math.max(1,Math.hypot(x,y));stick=[x/n,-y/n];$('knob').style.transform='translate('+stick[0]*s+'px,'+-stick[1]*s+'px)'}
 $('pad').onpointerdown=e=>{active=true;wake();joyId=e.pointerId;$('pad').setPointerCapture(joyId);joystick(e)};$('pad').onpointermove=e=>{if(e.pointerId===joyId)joystick(e)};$('pad').onlostpointercapture=()=>{joyId=null;stick=[0,0];$('knob').style.transform=''};
-canvas.onpointerdown=e=>{drag=[e.clientX,e.clientY];active=true;wake();canvas.setPointerCapture(e.pointerId)};canvas.onpointermove=e=>{if(drag){p.yaw-=(e.clientX-drag[0])*.005;p.pitch=clamp(p.pitch-(e.clientY-drag[1])*.004,-1.15,1.15);drag=[e.clientX,e.clientY]}};canvas.onlostpointercapture=()=>drag=null;reset();requestAnimationFrame(flatFrame);
+canvas.onpointerdown=e=>{drag=[e.clientX,e.clientY];active=true;wake();canvas.setPointerCapture(e.pointerId)};canvas.onpointermove=e=>{if(drag){p.yaw-=(e.clientX-drag[0])*.005;p.pitch=clamp(p.pitch-(e.clientY-drag[1])*.004,-1.15,1.15);drag=[e.clientX,e.clientY]}};canvas.onlostpointercapture=()=>drag=null;reset();
+try{const saved=localStorage.getItem('iron-meridian.level');if(saved==='base')changeLevel(saved);}catch(e){}
+requestAnimationFrame(flatFrame);
+
