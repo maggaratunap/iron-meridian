@@ -1021,7 +1021,7 @@ const levels={
     [-58,-8,-17,'drone'],[57,-7,31,'drone'],[-22,-30,51,'drone'],[21,-34,-46,'drone'],
     [-92,-48,22,'drone'],[92,-39,-24,'drone'],[-38,-84,14,'drone'],[42,-86,-18,'drone'],
     [22,-130,7,'ship']
-  ],mission:'M-03 / JOVIAN INTERCEPT',location:'JOVIAN INTERCEPT',victory:'CAMPAIGN COMPLETE'}
+  ],mission:'M-03 / JOVIAN INTERCEPT',location:'JOVIAN INTERCEPT',victory:'JOVIAN SECTOR SECURED'}
 };
 let currentLevel='city',baseWorld=null;
 // A fully three-dimensional orbital battlefield. All rocks and salvage are
@@ -1514,25 +1514,40 @@ function buildBase(){
 }
 const stageOrder=['base','city','space'];
 const stageNames=['Cinder Basin','City','Jovian Intercept'];
-let campaignProgress=0;
+let campaignProgress=0,campaignCleared=0;
+// A clear bit for each mission permits freely playing maps out of order
+// without falsely crediting earlier missions. Migrate old sequential saves.
 function readCampaign(){
-  try{const saved=Number(localStorage.getItem('iron-meridian.campaign.v1'));return Number.isInteger(saved)?clamp(saved,0,3):0;}catch{return 0}
+  try{
+    const saved=localStorage.getItem('iron-meridian.campaign.v2');
+    if(saved!==null){const mask=Number(saved);if(Number.isInteger(mask)&&mask>=0&&mask<=7)return mask;}
+    const old=Number(localStorage.getItem('iron-meridian.campaign.v1'));
+    const completed=Number.isInteger(old)?clamp(old,0,3):0;
+    return (1<<completed)-1;
+  }catch{return 0;}
+}
+function updateCampaignProgress(){
+  campaignProgress=0;
+  while(campaignProgress<3&&(campaignCleared&(1<<campaignProgress)))campaignProgress++;
+}
+function missionVictory(){
+  return campaignCleared===7?'CAMPAIGN COMPLETE':levels[currentLevel].victory;
 }
 function syncCampaign(){
   const stage=stageOrder.indexOf(currentLevel);
   const sel=$('level');sel.value=currentLevel;
   for(const option of Array.from(sel.options||[])){
     const index=stageOrder.indexOf(option.value);
-    option.disabled=index>campaignProgress;
-    option.textContent=(index+1)+' · '+stageNames[index]+(option.disabled?' (locked)':'');
+    option.disabled=false;
+    option.textContent=(index+1)+' · '+stageNames[index]+((campaignCleared&(1<<index))?' ✓':'');
   }
   $('progress').textContent=campaignProgress===3?'CAMPAIGN COMPLETE':'CAMPAIGN '+(stage+1)+' / 3';
   $('lift').textContent=isSpace()?'Thrust up':'Jump / lift';$('hover').textContent=isSpace()?'Thrust down':'Hover';
   $('nextMission').hidden=mode==='play';
-  $('nextMission').textContent=mode==='win'&&stage<2?'Next mission · '+stageNames[stage+1]+' →':mode==='win'?'Campaign complete · Replay':'Retry mission';
+  $('nextMission').textContent=mode==='win'&&stage<2?'Next mission · '+stageNames[stage+1]+' →':mode==='win'?(campaignCleared===7?'Campaign complete · Replay':'Replay mission'):'Retry mission';
 }
 function changeLevel(name,internal=false){
-  if((session&&!internal)||!levels[name]||stageOrder.indexOf(name)>campaignProgress){$('level').value=currentLevel;return false;}
+  if((session&&!internal)||!stageOrder.includes(name)){$('level').value=currentLevel;return false;}
   const base=name==='base',space=name==='space';
   levelLighting(base,space);
   if(base&&!baseWorld)baseWorld=buildBase();
@@ -1550,9 +1565,9 @@ function changeLevel(name,internal=false){
 function completeMission(){
   if(mode!=='play')return;
   const stage=stageOrder.indexOf(currentLevel);
-  campaignProgress=Math.min(3,Math.max(campaignProgress,stage+1));
-  try{localStorage.setItem('iron-meridian.campaign.v1',String(campaignProgress));}catch{}
-  mode='win';missiles=[];bolts=[];threat='';tell(levels[currentLevel].victory);syncCampaign();
+  campaignCleared|=1<<stage;updateCampaignProgress();
+  try{localStorage.setItem('iron-meridian.campaign.v2',String(campaignCleared));localStorage.setItem('iron-meridian.campaign.v1',String(campaignProgress));}catch{}
+  mode='win';missiles=[];bolts=[];threat='';tell(missionVictory());syncCampaign();
 }
 function continueMission(){
   if(mode==='play')return;
@@ -3468,7 +3483,7 @@ function paintAux(screen,title,value,unitText,fraction,color,caption){
 }
 let lastRefresh=-1,lastAlert='';
 function instrument(){
-  const main=mode==='win'?levels[currentLevel].victory:mode==='lose'?'HULL DISABLED':threat||(msgUntil>t?msg:levels[currentLevel].location);
+  const main=mode==='win'?missionVictory():mode==='lose'?'HULL DISABLED':threat||(msgUntil>t?msg:levels[currentLevel].location);
   const key=main+p.hp+'|'+weaponIndex+'|'+(enemies.find(e=>e.titan||e.ship)?.hp||0)+'|'+enemies.filter(e=>e.hp>0).length+'|'+carrierReserve+'|'+(beamLock?beamLock.id:'-')+'|'+String(active)+String(!!session)+String(comfort)+String(!!(hands.left.j||hands.right.j));
   if(key===lastAlert && t>=lastRefresh && (!active || t-lastRefresh<.10))return;
   lastRefresh=t;lastAlert=key;
@@ -3715,6 +3730,6 @@ document.querySelectorAll('[data-key]').forEach(b=>{b.onpointerdown=e=>{b.setPoi
 let joyId=null;function joystick(e){let r=$('pad').getBoundingClientRect(),s=r.width*.34,x=(e.clientX-r.left-r.width/2)/s,y=(e.clientY-r.top-r.height/2)/s,n=Math.max(1,Math.hypot(x,y));stick=[x/n,-y/n];$('knob').style.transform='translate('+stick[0]*s+'px,'+-stick[1]*s+'px)'}
 $('pad').onpointerdown=e=>{active=true;wake();joyId=e.pointerId;$('pad').setPointerCapture(joyId);joystick(e)};$('pad').onpointermove=e=>{if(e.pointerId===joyId)joystick(e)};$('pad').onlostpointercapture=()=>{joyId=null;stick=[0,0];$('knob').style.transform=''};
 canvas.onpointerdown=e=>{drag=[e.clientX,e.clientY];active=true;wake();canvas.setPointerCapture(e.pointerId)};canvas.onpointermove=e=>{if(drag){p.yaw-=(e.clientX-drag[0])*.005;p.pitch=clamp(p.pitch-(e.clientY-drag[1])*.004,-1.15,1.15);drag=[e.clientX,e.clientY]}};canvas.onlostpointercapture=()=>drag=null;
-campaignProgress=readCampaign();changeLevel(stageOrder[Math.min(campaignProgress,2)],true);setWeapon(0);
+campaignCleared=readCampaign();updateCampaignProgress();changeLevel(stageOrder[Math.min(campaignProgress,2)],true);setWeapon(0);
 requestAnimationFrame(flatFrame);
 
