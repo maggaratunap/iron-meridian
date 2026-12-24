@@ -2543,6 +2543,79 @@ function orbTilt(hand, joints) {
   const deadZone = 3 * pi / 180;
   return Math.sign(turn) * clamp(Math.abs(turn) - deadZone, 0, .8);
 }
+// All controls share seat-space geometry with their drawn panels, in metres.
+const missionTab={x:.261,y:menu.y,z:menu.z,w:.111,h:menu.h};
+const missionPanel={x:0,y:-.041,z:-.455,w:.464,h:.348};
+const missionBoxes=[[36,151,952,121],[36,285,952,121],[36,419,952,121],
+                    [36,622,376,112],[432,622,556,112]];
+const chooser={open:false,index:0,hover:-1,neutral:false,waitForLift:false};
+let centerSticks=false;
+function missionContact(surface,finger){
+  const u=(finger[0]-surface.x)/surface.w+.5;
+  const v=.5-(finger[1]-surface.y)/surface.h;
+  if(u<0||u>1||v<0||v>1)return -1;
+  if(surface===missionTab)return 0;
+  return missionBoxes.findIndex(([x,y,w,h])=>u*1024>=x&&u*1024<=x+w&&v*768>=y&&v*768<=y+h);
+}
+function closeMissions(launch){
+  chooser.open=false;chooser.hover=-1;chooser.waitForLift=true;
+  const touching=sides.filter(s=>{
+    const finger=hands[s].j?.[tip('index')];
+    return finger&&missionContact(missionPanel,finger)>=0&&finger[2]<missionPanel.z+.08;
+  });
+  if(launch)changeLevel(stageOrder[chooser.index],true);
+  else release();
+  // Discard held buttons and let the pilot retract the finger that hit Launch.
+  for(const h of Object.values(hands)){h.resetPinch=true;h.menuUntil=t+.32;h.menuLatch=true}
+  for(const s of touching)hands[s].retractMenu=true;
+  centerSticks=true;
+  restarting=false;lastRefresh=-1;lastAlert='';
+}
+function missionControls(){
+  const left=hands.left.pad,right=hands.right.pad;
+  const click=left?.click||right?.click;
+  const surface=chooser.open?missionPanel:missionTab;
+  let hover=-1,tap=-1,contact=false;
+  for(const s of sides){
+    const h=hands[s];
+    if(!h.j||h.held)continue;
+    const finger=h.j[tip('index')],depth=finger[2]-surface.z;
+    const hit=missionContact(surface,finger);
+    // A sideways sweep across rows must never count as a second press.
+    if(depth<=.08&&depth>=-.11&&Math.abs(finger[0]-surface.x)<surface.w*.5&&
+       Math.abs(finger[1]-surface.y)<surface.h*.5)contact=true;
+    if(hit<0||depth>.08||depth<-.11)continue;
+    if(straight(h.j,'index')<.60)continue;
+    hover=hit;
+    if(depth<.032&&depth>-.073)tap=hit;
+    if(!chooser.open)h.menuUntil=t+.22;
+  }
+  if(!contact)chooser.waitForLift=false;
+  if(chooser.waitForLift)tap=-1;
+  if(tap>=0)chooser.waitForLift=true;
+  chooser.hover=hover;
+  if(!chooser.open){
+    if(!click&&tap<0)return false;
+    chooser.open=true;chooser.index=stageOrder.indexOf(currentLevel);
+    chooser.hover=-1;chooser.neutral=false;chooser.waitForLift=true;
+    clearLocks();restarting=false;
+    for(const h of Object.values(hands)){
+      h.held=false;h.gun=0;h.prevArm=h.prevBlade=null;h.menuHover=-1;
+    }
+    return true;
+  }
+  // Buttons are edge-triggered. One deflection moves one row, even at 90 Hz.
+  if(click||right?.back||left?.back||tap===3){closeMissions(false);return true}
+  const y=Math.abs(left?.y||0)>Math.abs(right?.y||0)?left.y:right?.y||0;
+  if(Math.abs(y)<.24)chooser.neutral=true;
+  else if(chooser.neutral&&Math.abs(y)>.56){
+    chooser.index=(chooser.index+Math.sign(y)+stageOrder.length)%stageOrder.length;
+    chooser.neutral=false;
+  }
+  if(tap>=0&&tap<3)chooser.index=tap;
+  else if(tap===4||right?.next||left?.next)closeMissions(true);
+  return true;
+}
 function weaponTap(h,j){
   const finger=j[tip('index')];
   const inRow=Math.abs(finger[0])<menu.w/2+.014&&Math.abs(finger[1]-menu.y)<menu.h/2+.025;
@@ -2575,8 +2648,9 @@ function readController(frame,src,m){
   };
   const x=axis(0),y=axis(1);
   h.pad={src,body,start:ray.slice(12,15),axis:unit(point(ray,[0,0,-1],0)),
-    x,y,trigger:down(0),grip:down(1),primary:down(4),secondary:down(5)};
+    x,y,trigger:down(0),grip:down(1),stickDown:down(3),primary:down(4),secondary:down(5)};
   // Suppress a held button on connection, after a tracking loss or on mission reset.
+  h.pad.click=!!lastPad&&h.pad.stickDown&&!lastPad.stickDown;
   h.pad.next=!!lastPad&&h.pad.primary&&!lastPad.primary;
   h.pad.back=!!lastPad&&h.pad.secondary&&!lastPad.secondary;
   h.pad.armed=!h.pad.trigger||!!lastPad?.armed;
@@ -2598,8 +2672,28 @@ function readHands(frame,dt){
     let s=src.handedness;if(!src.hand||!hands[s]||seen.has(s))continue;
     let j=jointData(frame,src,m);if(!j)continue;seen.add(s);
     if(hands[s].pad)hands[s]=freshHand();
-    let h=hands[s],pin=mix(j['thumb-tip'],j[tip('index')],.5),gap=len(sub(j['thumb-tip'],j[tip('index')])),orb=homes[s];
-    h.j=j;let palm=len(sub(j.wrist,j[base('middle')]))||.09;
+    hands[s].j=j;
+  }
+  for(const s of sides)if(!seen.has(s)){hands[s]=freshHand();hands[s].resetPinch=true;}
+  if(missionControls())return true;
+  if(centerSticks){
+    centerSticks=false;
+    for(const s of sides){
+      const pad=hands[s].pad;
+      if(pad&&(pad.x||pad.y)){centerSticks=true;pad.x=pad.y=0;}
+    }
+  }
+  for(const s of sides){
+    const h=hands[s],j=h.j;
+    if(!j)continue;
+    let pin=mix(j['thumb-tip'],j[tip('index')],.5),gap=len(sub(j['thumb-tip'],j[tip('index')])),orb=homes[s];
+    let palm=len(sub(j.wrist,j[base('middle')]))||.09;
+    // A finger extended to press a menu button is not a firing gesture.
+    if(h.retractMenu){
+      const f=j[tip('index')];
+      if(f[2]>missionPanel.z+.09||Math.abs(f[0])>missionPanel.w*.55||straight(j,'index')<.55)h.retractMenu=false;
+      else continue;
+    }
     const menuContact=weaponTap(h,j);
     if(gap>palm*.55)h.resetPinch=false;
     if(!menuContact&&!h.held&&!h.resetPinch&&gap<palm*.39&&len(sub(pin,orb))<.138){
@@ -2613,7 +2707,7 @@ function readHands(frame,dt){
     const fingerGun=s==='right'&&selectedWeapon().kind==='ranged'&&!h.held&&!menuContact&&t>=h.menuUntil&&straight(j,'index')>.74&&curled>=2;
     h.gun=fingerGun?h.gun+dt:0;if(h.gun>.075)active=true;
   }
-  for(let s of sides)if(!seen.has(s)){hands[s]=freshHand();hands[s].resetPinch=true;}
+  return false;
 }
 // Shoulder pivots sit on the torso, just behind the head camera.
 // Both the visible fist and the melee sweep use this lowered wrist pose.
@@ -3727,7 +3821,7 @@ function cockpit() {
         rod(at(x,.024,z),at(x,.028,z),.0062,'62727a',1,.0054,8);
       }
       rod(at(0,.003,-.022),at(0,-.013,trigger?-.023:-.029),.010,'343941',1,.007,8);
-      if(side==='right'&&mode==='play'){
+      if(!chooser.open&&side==='right'&&mode==='play'){
         const d=beamLock?point(inv(basis()),unit(sub(target(beamLock),world(start))),0):axis;
         rod(add(start,mul(d,.04)),add(start,mul(d,1.7)),.0017,beamLock?'9fffe7':color,3,.001,4);
       }
@@ -3819,15 +3913,131 @@ function paintWeaponHUD(){
   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,weaponTex);
   gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,weaponCanvas);
 }
+// The closed tab and the open panel share a texture. Repaint on state changes only.
+const missionCanvas=document.createElement('canvas'),missionInk=missionCanvas.getContext('2d');
+const missionTex=gl.createTexture(),missionBuf=gl.createBuffer();
+gl.bindTexture(gl.TEXTURE_2D,missionTex);
+for(const key of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,key,gl.LINEAR);
+for(const key of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,key,gl.CLAMP_TO_EDGE);
+let missionPaintKey='';
+function missionArt(ctx,i,x,y){
+  ctx.save();ctx.translate(x,y);
+  ctx.beginPath();ctx.rect(0,0,154,94);ctx.clip();
+  const bg=ctx.createLinearGradient(0,0,0,94);
+  bg.addColorStop(0,['#573c57','#255278','#0e152a'][i]);
+  bg.addColorStop(1,['#ffa652','#ffdcac','#384674'][i]);
+  ctx.fillStyle=bg;ctx.fillRect(0,0,154,94);
+  function disc(a,b,r,color){
+    ctx.fillStyle=color;ctx.beginPath();ctx.arc(a,b,r,0,tau);ctx.fill();
+  }
+  if(i===0){
+    disc(106,41,22,'#ffe4ad');
+    for(const j of [0,1]){
+      ctx.fillStyle=j?'#2d2939':'#884442';ctx.beginPath();ctx.moveTo(0,98);
+      for(let k=0;k<=16;k++)ctx.lineTo(k*10,54+17*j+Math.sin(k*1.28+j*5)*10+Math.cos(k*3)*4);
+      ctx.lineTo(160,98);ctx.fill();
+    }
+    ctx.fillStyle='#151e2b';ctx.fillRect(30,37,7,51);ctx.fillRect(22,33,23,11);ctx.fillRect(32,20,2,18);
+    ctx.fillStyle='#ffb364';ctx.fillRect(23,35,21,3);
+  }else if(i===1){
+    disc(50,38,14,'#ffe9c6');
+    for(let k=0;k<10;k++){
+      const h=[33,53,47,26,39,61,80,58,41,32][k];
+      ctx.fillStyle=k%2?'#203747':'#152737';ctx.fillRect(k*16,94-h,16,h);
+      ctx.fillStyle='#f2c48a';
+      for(let j=0;j<h-12;j+=9)if((k+j)%3!==1)ctx.fillRect(k*16+4,99-h+j,7,3);
+    }
+  }else{
+    for(let j=0;j<25;j++)disc((j*71)%153,(j*j*53)%93,1.2,'#cdeaff');
+    ctx.translate(96,62);ctx.rotate(.22);
+    disc(0,0,53,'#f0d6b2');ctx.clip();
+    for(let j=0;j<13;j++){ctx.fillStyle=['#975138','#c38c64','#f9e5c7'][j%3];ctx.fillRect(-55,-50+j*9,110,j%2?4:7)}
+    disc(-20,10,7,'#ae542b');
+    const shade=ctx.createLinearGradient(-45,-15,49,9);shade.addColorStop(0,'#070c2000');shade.addColorStop(1,'#070c20ef');
+    ctx.fillStyle=shade;ctx.fillRect(-54,-54,108,108);
+  }
+  ctx.restore();
+}
+function paintMissions(){
+  const {open,index,hover}=chooser;
+  const bothPads=!!(hands.left.pad&&hands.right.pad),right=!!hands.right.pad,left=!!hands.left.pad;
+  const key=[open,index,hover,currentLevel,campaignCleared,left,right,!!hands.left.j,!!hands.right.j].join('/');
+  if(key===missionPaintKey)return;
+  missionPaintKey=key;
+  const ctx=missionInk,panel=open?missionPanel:missionTab;
+  const w=open?1024:336,h=open?768:256;
+  if(missionCanvas.width!==w){missionCanvas.width=w;missionCanvas.height=h}
+  ctx.clearRect(0,0,w,h);
+  function box(x,y,width,height,fill,line,thickness=3){
+    ctx.fillStyle=fill;ctx.fillRect(x,y,width,height);
+    if(line){ctx.strokeStyle=line;ctx.lineWidth=thickness;ctx.strokeRect(x,y,width,height)}
+  }
+  function label(str,x,y,size,color,align='left'){
+    ctx.textAlign=align;ctx.textBaseline='middle';ctx.fillStyle=color;
+    ctx.font='bold '+size+'px system-ui, sans-serif';ctx.fillText(str,x,y);
+  }
+  const white='#edf8ff',light='#abc8d8',aqua='#86f5d3',amber='#ffcb83';
+  if(!open){
+    box(4,9,w-8,h-18,hover===0?'#524430':'#152f3bef',amber,5);
+    for(let i=0;i<3;i++){
+      box(109,42+i*24,12,11,amber);box(134,42+i*24,93,11,amber);
+    }
+    label('MISSIONS',168,152,40,white,'center');
+    label(bothPads?'CLICK STICK':left||right?'TAP / CLICK STICK':'TAP TO OPEN',168,206,25,amber,'center');
+  }else{
+    box(3,3,1018,762,'#071721fb','#588091',5);
+    box(36,31,62,6,aqua);
+    label('MISSIONS',36,81,49,white);
+    label('GAME PAUSED',980,74,26,amber,'right');
+    const instruction=right?'Stick up / down to select     A to launch     B to return':
+      left?'Stick up / down to select     X to launch     Y to return':'Tap a mission, then tap Launch or Restart';
+    label(instruction,38,122,24,light);
+    missionBoxes.slice(0,3).forEach(([x,y,bw,bh],i)=>{
+      const pick=index===i,over=hover===i,current=stageOrder[i]===currentLevel;
+      box(x,y,bw,bh,pick?'#15483f':over?'#233e47':'#112a38',over?amber:pick?aqua:'#345569',pick||over?5:2);
+      if(pick)box(x,y,8,bh,aqua);
+      missionArt(ctx,i,x+18,y+13);
+      label('0'+(1+i),x+202,y+60,30,pick?aqua:light);
+      label(stageNames[i],x+274,y+60,38,white);
+      const cleared=campaignCleared&(1<<i);
+      if(current)label('CURRENT',x+bw-26,y+(cleared?43:61),23,amber,'right');
+      if(cleared)label('CLEARED',x+bw-26,y+(current?81:61),23,aqua,'right');
+    });
+    const restart=currentLevel===stageOrder[index];
+    label('Launching resets this fight. Completed missions stay saved.',512,582,25,light,'center');
+    for(let i=3;i<5;i++){
+      const [x,y,bw,bh]=missionBoxes[i],focus=hover===i,go=i===4;
+      box(x,y,bw,bh,focus?amber:go?aqua:'#1c3442',focus?amber:go?aqua:'#628899');
+      label(go?restart?'RESTART':'LAUNCH':'BACK',x+bw/2,y+bh/2,35,focus||go?'#07262c':white,'center');
+    }
+  }
+  const vertices=[];
+  const y=panel.y+(!open&&bothPads?-.074:0);
+  for(const [u,v] of [[0,0],[0,1],[1,1],[0,0],[1,1],[1,0]]){
+    vertices.push(panel.x+(u-.5)*panel.w-(!open&&bothPads?.060:0),y+(.5-v)*panel.h,panel.z,u,v);
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER,missionBuf);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vertices),gl.DYNAMIC_DRAW);
+  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,missionTex);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,missionCanvas);
+}
+
 function drawWeaponHUD(m){
-  paintWeaponHUD();att.forEach(a=>gl.disableVertexAttribArray(a));gl.useProgram(tp);
-  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,weaponTex);
+  if(!chooser.open)paintWeaponHUD();
+  paintMissions();
+  att.forEach(a=>gl.disableVertexAttribArray(a));gl.useProgram(tp);
+  gl.activeTexture(gl.TEXTURE0);
+  function drawCard(texture,buffer,pose){
+    gl.bindTexture(gl.TEXTURE_2D,texture);
+    gl.uniformMatrix4fv(tm,false,pose);gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+    for(const [i,n,k] of [[pa,3,0],[ua,2,12]]){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,n,gl.FLOAT,false,20,k);}
+    gl.drawArrays(gl.TRIANGLES,0,6);
+  }
   // Keep the physical touch targets fixed when hands are present.
-  const displayPose=hands.left.pad&&hands.right.pad?mat(m,trans([0,-.074,0])):m;
-  gl.uniformMatrix4fv(tm,false,displayPose);gl.bindBuffer(gl.ARRAY_BUFFER,weaponBuf);
-  for(const [i,n,k] of [[pa,3,0],[ua,2,12]]){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,n,gl.FLOAT,false,20,k);}
+  const displayPose=hands.left.pad&&hands.right.pad?mat(m,trans([-.060,-.074,0])):m;
   gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);
-  gl.drawArrays(gl.TRIANGLES,0,6);
+  if(!chooser.open)drawCard(weaponTex,weaponBuf,displayPose);
+  drawCard(missionTex,missionBuf,m);
   gl.depthMask(true);gl.disable(gl.BLEND);
   gl.disableVertexAttribArray(pa);gl.disableVertexAttribArray(ua);gl.useProgram(program);
 }
@@ -4227,7 +4437,7 @@ function render(projection,eyeView,worldBatch,{arms,gloves},viewport){
   draw(shell,cm,localEye);
   if(session){
     draw(seatBucket,cm,localEye);
-    if(!hands.left.pad||!hands.right.pad)drawOrbs(cm,localEye);
+    if(!chooser.open&&(!hands.left.pad||!hands.right.pad))drawOrbs(cm,localEye);
   }
   if (gloves) draw(gloves,cm,localEye);
   gl.uniform1f(passLoc,0);
@@ -4236,14 +4446,16 @@ function render(projection,eyeView,worldBatch,{arms,gloves},viewport){
 }
 function perspective(aspect){let f=1.48;return [f/aspect,0,0,0,0,f,0,0,0,0,-1.0002,-1,0,0,-.026,0]}
 function flatFrame(now){requestAnimationFrame(flatFrame);if(session)return;document.body.classList.toggle("looking",Math.abs(p.pitch)>.05);let dt=clamp((now-last)/1000,.001,.045);last=now;tick(dt);let d=Math.min(devicePixelRatio||1,1.4),w=Math.max(1,Math.round(canvas.clientWidth*d)),h=Math.max(1,Math.round(canvas.clientHeight*d));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,w,h);gl.clear(gl.DEPTH_BUFFER_BIT);instrument();render(perspective(w/h),rot(-p.pitch,'x'),movingWorld(),cockpit())}
-let restarting=false;function xrFrame(now,frame){let s=frame.session;if(s!==session)return;s.requestAnimationFrame(xrFrame);let dt=clamp((now-last)/1000,.001,.04);last=now;let pose=frame.getViewerPose(ref);if(!pose||s.visibilityState!=='visible'){release();stabilizeSeat();return}if(!calibrated){let m=pose.transform.matrix;seat=mat(trans([m[12],m[13],m[14]]),rot(Math.atan2(m[8],m[10]),'y'));calibrated=true}
+let restarting=false;function xrFrame(now,frame){let s=frame.session;if(s!==session)return;s.requestAnimationFrame(xrFrame);let dt=clamp((now-last)/1000,.001,.04);last=now;let pose=frame.getViewerPose(ref);if(!pose||s.visibilityState!=='visible'){chooser.waitForLift=true;chooser.neutral=false;release();stabilizeSeat();return}if(!calibrated){let m=pose.transform.matrix;seat=mat(trans([m[12],m[13],m[14]]),rot(Math.atan2(m[8],m[10]),'y'));calibrated=true}
 headRight=point(mat(inv(seat),pose.transform.matrix),[1,0,0],0);
-readHands(frame,dt);
-const both=hands.left.held&&hands.right.held;
-if(handleControllers()||(mode!=='play'&&both&&!restarting))continueMission();
-restarting=both;
-tick(dt);gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);gl.clear(gl.DEPTH_BUFFER_BIT);instrument();let worldBatch=movingWorld(),cockpitBatch=cockpit();for(let v of pose.views){let r=layer.getViewport(v);gl.viewport(r.x,r.y,r.width,r.height);render(v.projectionMatrix,mat(v.transform.inverse.matrix,seat),worldBatch,cockpitBatch,r)}}
-async function enter(){wake();if(session)return;$('enter').disabled=true;let s;try{if(!navigator.xr||!await navigator.xr.isSessionSupported('immersive-vr'))throw Error('Open this link directly in Meta Quest Browser on your headset to enter immersive VR.');s=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','hand-tracking']});await gl.makeXRCompatible();layer=new XRWebGLLayer(s,gl,{alpha:false,framebufferScaleFactor:.86});s.updateRenderState({baseLayer:layer,depthNear:.025,depthFar:900});ref=await s.requestReferenceSpace('local');ref.onreset=()=>{calibrated=false;release();stabilizeSeat()};session=s;stabilizeSeat();seat=null;calibrated=false;paused=false;release();$('panel').hidden=true;last=performance.now();s.addEventListener('end',()=>{session=null;headRight=[1,0,0];ref=seat=layer=null;release();paused=true;explain('VR session ended. Return to the cockpit or enter VR again.');last=performance.now()},{once:true});s.requestAnimationFrame(xrFrame)}catch(e){if(s&&s!==session)await s.end().catch(()=>{});explain(e.name==='NotSupportedError'?'Immersive VR is unavailable. Open the game over HTTPS in Quest Browser with controllers or hand tracking enabled.':e.message)}finally{$('enter').disabled=false}}
+if(!readHands(frame,dt)){
+  const both=hands.left.held&&hands.right.held;
+  if(handleControllers()||(mode!=='play'&&both&&!restarting))continueMission();
+  restarting=both;
+  tick(dt);
+}
+gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);gl.clear(gl.DEPTH_BUFFER_BIT);instrument();let worldBatch=movingWorld(),cockpitBatch=cockpit();for(let v of pose.views){let r=layer.getViewport(v);gl.viewport(r.x,r.y,r.width,r.height);render(v.projectionMatrix,mat(v.transform.inverse.matrix,seat),worldBatch,cockpitBatch,r)}}
+async function enter(){wake();if(session)return;$('enter').disabled=true;let s;try{if(!navigator.xr||!await navigator.xr.isSessionSupported('immersive-vr'))throw Error('Open this link directly in Meta Quest Browser on your headset to enter immersive VR.');s=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','hand-tracking']});await gl.makeXRCompatible();layer=new XRWebGLLayer(s,gl,{alpha:false,framebufferScaleFactor:.86});s.updateRenderState({baseLayer:layer,depthNear:.025,depthFar:900});ref=await s.requestReferenceSpace('local');ref.onreset=()=>{calibrated=false;chooser.waitForLift=true;chooser.neutral=false;release();stabilizeSeat()};session=s;stabilizeSeat();seat=null;calibrated=false;paused=false;release();$('panel').hidden=true;last=performance.now();s.addEventListener('end',()=>{session=null;chooser.open=false;chooser.hover=-1;chooser.waitForLift=false;centerSticks=false;restarting=false;headRight=[1,0,0];ref=seat=layer=null;release();paused=true;explain('VR session ended. Return to the cockpit or enter VR again.');last=performance.now()},{once:true});s.requestAnimationFrame(xrFrame)}catch(e){if(s&&s!==session)await s.end().catch(()=>{});explain(e.name==='NotSupportedError'?'Immersive VR is unavailable. Open the game over HTTPS in Quest Browser with controllers or hand tracking enabled.':e.message)}finally{$('enter').disabled=false}}
 $('level').onfocus=()=>release();
 $('level').onchange=()=>{changeLevel($('level').value);$('level').blur()};
 $('enter').onclick=enter;$('help').onclick=()=>{paused=true;release();explain('')};$('close').onclick=()=>{paused=false;$('panel').hidden=true;wake()};
