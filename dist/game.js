@@ -1228,7 +1228,10 @@ let currentLevel='city',baseWorld=null;
 // needs to be loaded at runtime.
 const spaceBounds=[310,180,310];
 let spaceWorld=null,droneMesh=null,carrierMesh=null;
-let carrierReserve=0,shipLaunchAt=0,ramGrace=0;
+// Jovian Intercept uses its own encounter timings, independent of the ground missions.
+const swarm={opening:18,reserve:12,wave:4,cap:20,interval:14,arkHP:38,
+  firstAttack:3.6,spacing:.84,maxDives:3,windup:1.12,damage:4,recovery:1.45};
+let carrierReserve=0,shipLaunchAt=0,ramGrace=0,nextDiveAt=0,swarmStart=null;
 function isSpace(){return currentLevel==='space'}
 function makeDroneContact(pos,i,wait=0){
   return {id:i,pos:pos.slice(),home:1,drone:true,hp:1,maxHP:1,vel:[0,0,0],
@@ -1236,7 +1239,7 @@ function makeDroneContact(pos,i,wait=0){
     phaseUntil:0,chargeAt:wait,chargeDir:[0,0,-1],windup:0};
 }
 function makeCarrier(pos,i){
-  return {id:i,pos:pos.slice(),home:1,ship:true,hp:52,maxHP:52,vel:[0,0,0],
+  return {id:i,pos:pos.slice(),home:1,ship:true,hp:swarm.arkHP,maxHP:swarm.arkHP,vel:[0,0,0],
     yaw:.68,pitch:0,bank:0,cd:0,lock:0,windup:0,dodgeSide:1,gait:0};
 }
 function transformedMesh(start,m){
@@ -1793,7 +1796,9 @@ function changeLevel(name,internal=false){
   gl.bindTexture(gl.TEXTURE_2D,base?baseWorld.depth:cityDepth);
   gl.activeTexture(gl.TEXTURE0);
   currentLevel=name;$('level').value=name;$('mission').textContent=levels[name].mission;
-  reset();lastRefresh=-1;lastAlert='';paused=false;$('panel').hidden=true;
+  reset();
+  if(space)setWeapon(1);
+  lastRefresh=-1;lastAlert='';paused=false;$('panel').hidden=true;
   syncCampaign();return true;
 }
 function completeMission(){
@@ -1807,7 +1812,7 @@ function continueMission(){
   if(mode==='play')return;
   const i=stageOrder.indexOf(currentLevel);
   if(mode==='win'&&i<2){changeLevel(stageOrder[i+1],true);}
-  else {reset();syncCampaign();}
+  else {reset();if(isSpace())setWeapon(1);syncCampaign();}
 }
 
 // Relative to the seated eye position, in metres. Grabs and rendering share these centres.
@@ -2178,7 +2183,7 @@ function inboundAlert(missile){
   source.start();
 }
 function updateWarning(locking,dt){
-  const ramming=isSpace()&&enemies.some(e=>e.drone&&e.hp>0&&(e.phase==='charge'||e.phase==='windup')&&len(sub(e.pos,eyePos()))<64);
+  const ramming=isSpace()&&enemies.some(e=>e.drone&&e.hp>0&&(e.phase==='charge'||e.phase==='windup')&&len(sub(e.pos,eyePos()))<85);
   const warning=ramming?'SWARM INBOUND':missiles.length?'MISSILE INBOUND':enemies.some(e=>e.titan&&e.hp>0&&e.windup>0)?'TITAN STOMP - LIFT':locking?'ENEMY LOCK':'';
   if(warning!==threat)alertClock=0;
   threat=warning;
@@ -2284,12 +2289,17 @@ let hands={left:freshHand(),right:freshHand()};
 function release(){clearLocks();hands={left:freshHand(),right:freshHand()};keys={};stick=[0,0];drag=null;$('knob').style.transform=''}
 function reset(){
   particles.length=0;burstBatch=null;strideDistance=jetTime=0;
-  p={pos:levels[currentLevel].spawn.slice(),vel:[0,0,0],yaw:0,pitch:0,bank:0,hp:100};enemies=levels[currentLevel].contacts.map(([x,z,y,type],i)=>{
-    if(type==='drone')return makeDroneContact([x,y,z],i,.65+Math.floor(i/4)*1.25+(i%4)*.16);
+  p={pos:levels[currentLevel].spawn.slice(),vel:[0,0,0],yaw:0,pitch:0,bank:0,hp:100};// Keep all candidate spawn positions reserved during debris generation.
+  const contacts=levels[currentLevel].contacts;
+  enemies=(isSpace()?contacts.filter((c,i)=>c[3]==='ship'||i<swarm.opening):contacts).map(([x,z,y,type],i)=>{
+    if(type==='drone')return makeDroneContact([x,y,z],i,swarm.firstAttack+Math.floor(i/4)*1.5+(i%4)*.22);
     if(type==='ship')return makeCarrier([x,y,z],i);
     const titan=type==='titan',maxHP=titan?28:3;
     return {pos:[x,y,z],home:y,titan,hp:maxHP,maxHP,cd:titan?6:3+i*.8,lock:0,id:i,vel:[0,0,0],yaw:Math.atan2(p.pos[0]-x,p.pos[2]-z),bank:0,gait:0,dodgeSide:i%2?1:-1,nextDodge:1.2+i*.54,dashUntil:0,stompCD:4,windup:0};
-  });carrierReserve=isSpace()?24:0;shipLaunchAt=8.0;ramGrace=0;missiles=[];beams=[];bolts=[];shockwaves=[];t=0;active=false;mode='play';fireCD=0;meleeCD={left:0,right:0};threat='';alertClock=0;flatHover=isSpace();rollTimer=flatPunch=0;rollSide=1;msgUntil=0;release()}
+  });
+  carrierReserve=isSpace()?swarm.reserve:0;shipLaunchAt=swarm.interval;
+  nextDiveAt=swarm.firstAttack;ramGrace=0;swarmStart=null;
+  missiles=[];beams=[];bolts=[];shockwaves=[];t=0;active=false;mode='play';fireCD=0;meleeCD={left:0,right:0};threat='';alertClock=0;flatHover=isSpace();rollTimer=flatPunch=0;rollSide=1;msgUntil=0;release()}
 function tell(s){msg=s;msgUntil=t+1.5}
 function blocked(v,r=0){if(isSpace())return spaceWorld.solids.some(b=>len(sub(v,b.pos))<b.r+r);return buildings.some(([x,z,w,d,h])=>Math.abs(v[0]-x)<w/2+r&&Math.abs(v[2]-z)<d/2+r&&v[1]<h-.05)}
 function ground(){if(isSpace())return -spaceBounds[1];let h=0;for(let [x,z,w,d,H] of buildings)if(Math.abs(p.pos[0]-x)<w/2+1.2&&Math.abs(p.pos[2]-z)<d/2+1.2&&p.pos[1]>=H-.07)h=Math.max(h,H);return h}
@@ -2393,7 +2403,7 @@ function acquireLocks(origin,dir,pulse){
     const ray=mul(delta,1/distance);
     const angle=Math.acos(clamp(dot(ray,dir),-1,1));
     const cone=e.ship?Math.min(.75,.20+Math.atan2(28,distance)):e.titan?Math.min(.66,.18+Math.atan2(12,distance)):e.drone?(e===beamLock?.44:.30):(e===beamLock?releaseAngle:acquireAngle);
-    const width=pulse?(locked(e)?36:32)*pi/180:cone+(e.titan&&e===beamLock?.08:0);
+    const width=pulse?((locked(e)?36:32)+(e.drone?10:0))*pi/180:cone+(e.titan&&e===beamLock?.08:0);
     if(angle>width)continue;
     const bias=e===beamLock?3:pulse&&locked(e)?1.5:0;
     const score=angle+(distance/range*(isSpace()?8:2)-bias)*pi/180-(e.drone&&e.phase==='charge'?.035:0);
@@ -2817,6 +2827,7 @@ function steerDrone(e,want){
   }
   return mul(dir,-speed*.45);
 }
+function orbitalTime(){return swarmStart===null?0:t-swarmStart}
 function stepDrone(e,dt){
   const center=eyePos(),delta=sub(center,e.pos),range=len(delta),dir=unit(delta);
   const before=e.pos.slice(),phase=e.phase;
@@ -2824,39 +2835,40 @@ function stepDrone(e,dt){
     // Staggered, converging attack vectors, followed by a fast committed
     // charge. Outside the attack range each drone actively pursues.
     const side=unit(cross(dir,Math.abs(dir[1])>.90?[1,0,0]:[0,1,0]));
-    const up=cross(side,dir),orbit=e.id*1.71+t*.48;
+    const up=cross(side,dir),orbit=e.id*1.71+orbitalTime()*.48;
     const tangent=add(mul(side,Math.cos(orbit)),mul(up,Math.sin(orbit)));
     const nearby=enemies.reduce((offset,n)=>{
       if(n===e||!n.drone||n.hp<=0)return offset;
       const d=sub(e.pos,n.pos),l=len(d);return l>0&&l<5?add(offset,mul(d,.75*(5-l)/l)):offset;
     },[0,0,0]);
     const inward=clamp((range-28)/25,-.75,1);
-    const wish=mul(unit(add(add(mul(dir,inward),mul(tangent,.45)),nearby)),18+(e.id%4)*1.7);
+    const wish=mul(unit(add(add(mul(dir,inward),mul(tangent,.45)),nearby)),15+(e.id%4)*1.35);
     spaceSlide(e,steerDrone(e,wish),dt,5.5);
-    if(t>=e.chargeAt&&range<92&&range>12&&clearPath(e.pos,center)&&enemies.filter(n=>n.drone&&n.hp>0&&(n.phase==='windup'||n.phase==='charge')).length<9){
-      e.phase='windup';e.phaseUntil=t+.54+(e.id%3)*.08;e.lock=1;
+    if(t>=nextDiveAt&&t>=e.chargeAt&&range<84&&range>16&&clearPath(e.pos,center)&&enemies.filter(n=>n.drone&&n.hp>0&&(n.phase==='windup'||n.phase==='charge')).length<swarm.maxDives){
+      nextDiveAt=t+swarm.spacing;
+      e.phase='windup';e.phaseUntil=t+swarm.windup+(e.id%3)*.08;e.lock=1;
     }
   }else if(phase==='windup'){
     spaceSlide(e,mul(e.vel,.30),dt,5);
     if(t>=e.phaseUntil){
       e.phase='charge';e.phaseUntil=t+2.3;
-      const intercept=add(center,mul(p.vel,Math.min(.75,range/66)));
+      const intercept=add(center,mul(p.vel,Math.min(.34,range/112)));
       e.chargeDir=unit(sub(intercept,e.pos));e.lock=1;
     }
   }else if(phase==='charge'){
     // Committed attack, not a heat-seeking projectile. The weak correction
     // rate makes dodging sideways or vertically an effective counter.
-    if(range>12)e.chargeDir=unit(mix(e.chargeDir,dir,1-Math.exp(-.34*dt)));
-    const safe=spaceSlide(e,mul(e.chargeDir,51+(e.id%3)*4),dt,11);
-    const hit=trajectoryDistance(before,e.pos,center)<4.7;
+    if(range>12)e.chargeDir=unit(mix(e.chargeDir,dir,1-Math.exp(-.16*dt)));
+    const safe=spaceSlide(e,mul(e.chargeDir,38+(e.id%3)*3),dt,11);
+    const hit=trajectoryDistance(before,e.pos,center)<4.15;
     if(hit){
       burst(e.pos,false,false,.58);
       if(t>=ramGrace&&mode==='play'){
-        ramGrace=t+.78;hitPilot(5,add(center,mul(unit(sub(e.pos,center)),2.9)));tell('RAM IMPACT');
+        ramGrace=t+swarm.recovery;hitPilot(swarm.damage,add(center,mul(unit(sub(e.pos,center)),2.9)));tell('RAM IMPACT');
       }
     }
     if(hit||!safe||t>=e.phaseUntil||dot(e.chargeDir,dir)<-.18){
-      e.phase='recover';e.phaseUntil=t+1.05+(e.id%4)*.13;
+      e.phase='recover';e.phaseUntil=t+1.7+(e.id%4)*.13;
       e.chargeDir=unit(add(e.vel,mul(dir,-12)));e.lock=0;
       if(hit)e.vel=mul(dir,-28);
     }
@@ -2864,7 +2876,7 @@ function stepDrone(e,dt){
     const out=unit(add(mul(dir,-1.0),mul(e.chargeDir,.60)));
     spaceSlide(e,steerDrone(e,mul(out,24)),dt,3.9);
     if(t>=e.phaseUntil){
-      e.phase='approach';e.chargeAt=t+.40+(e.id%5)*.16;
+      e.phase='approach';e.chargeAt=t+1.1+(e.id%5)*.16;
     }
   }
   // Match the narrow 3D model and elongated hit volumes to the attack vector.
@@ -2876,15 +2888,15 @@ function stepDrone(e,dt){
   e.bank=Math.sin(e.id*1.3+t*2)*.16;
 }
 function reserveSlot(ship,i){
-  const a=(i%8)*tau/8+t*.16+(Math.floor(i/8)*.33);
+  const a=(i%8)*tau/8+orbitalTime()*.16+(Math.floor(i/8)*.33);
   const r=33+(i%3)*2.2,layer=Math.floor(i/8);
   const local=[r*Math.cos(a),r*.77*Math.sin(a),-17+layer*17+3.5*Math.sin(a*2)];
   return {pos:add(ship.pos,point(enemyBasis(ship),local,0)),local};
 }
 function launchDrones(ship){
   const alive=enemies.filter(e=>e.drone&&e.hp>0).length;
-  if(carrierReserve<=0||alive>=29||t<shipLaunchAt)return;
-  const n=Math.min(6,carrierReserve,32-alive);
+  if(carrierReserve<=0||alive>=swarm.cap||t<shipLaunchAt)return;
+  const n=Math.min(swarm.wave,carrierReserve,swarm.cap-alive);
   let count=0;
   for(let i=0;i<n;i++){
     const {pos,local}=reserveSlot(ship,carrierReserve-1);
@@ -2900,13 +2912,14 @@ function launchDrones(ship){
     enemies.push(e);carrierReserve--;count++;
     burst(pos,false,false,.36);
   }
-  shipLaunchAt=t+(count?8.5:2);
+  shipLaunchAt=t+(count?swarm.interval:2);
   if(count)tell('ARK RELEASE - '+count+' CONTACTS');
 }
 function stepCarrier(e,dt){
   const delta=sub(eyePos(),e.pos),range=len(delta),direction=unit(delta);
   yawToward(e,Math.atan2(direction[0],direction[2])+.72,dt,.9);
-  const anchor=[22+Math.sin(t*.11)*18,7+Math.sin(t*.08)*9,-130+Math.cos(t*.09)*9];
+  const elapsed=orbitalTime();
+  const anchor=[22+Math.sin(elapsed*.11)*18,7+Math.sin(elapsed*.08)*9,-130+Math.cos(elapsed*.09)*9];
   const targetPos=range<82?add(e.pos,mul(direction,-35)):anchor;
   const want=mul(unit(sub(targetPos,e.pos)),Math.min(7.1,len(sub(targetPos,e.pos))*.5));
   e.vel=mix(e.vel,want,1-Math.exp(-dt*1.7));
@@ -3054,7 +3067,15 @@ function tick(dt){
   advanceBursts(dt);
   beams=beams.filter(b=>(b.life-=dt)>0);
   if(mode!=='play')return;
-  t+=dt;fireCD-=dt;for(let s of sides)meleeCD[s]-=dt;flatPunch=Math.max(0,flatPunch-dt*1.5);rollTimer=Math.max(0,rollTimer-dt);
+  // Anchor attack deadlines to the first movement or attack. Cockpit input,
+  // including the weapon menu's release delay, still uses the normal clock.
+  if(active&&isSpace()&&swarmStart===null){
+    swarmStart=t;
+    nextDiveAt+=t;shipLaunchAt+=t;
+    for(const e of enemies)if(e.drone)e.chargeAt+=t;
+  }
+  t+=dt;
+  fireCD-=dt;for(let s of sides)meleeCD[s]-=dt;flatPunch=Math.max(0,flatPunch-dt*1.5);rollTimer=Math.max(0,rollTimer-dt);
 const before=p.pos.slice(),airborne=before[1]>ground()+.12;
 movePilot(dt);
 if(active)driveSound(dt,before,airborne);
@@ -3961,6 +3982,26 @@ function paintAux(screen,title,value,unitText,fraction,color,caption){
   finishFace(screen);
 }
 let lastRefresh=-1,lastAlert='';
+// Relative bearings help the player find drones that have passed the cockpit.
+function swarmHint(contacts,normal){
+  if(!isSpace()||mode!=='play')return normal;
+  if(!active)return selectedWeapon().id==='pulse'?'HOLD FIRE  /  TARGET THE ARK':'EQUIP PULSE  /  TARGET THE ARK';
+  const diving=contacts.filter(e=>e.drone&&(e.phase==='windup'||e.phase==='charge'));
+  const threats=diving.length?diving:contacts;
+  if(!diving.length&&contacts.some(e=>e.ship))return 'DESTROY ARK TO STOP LAUNCHES';
+  if(!threats.length)return normal;
+  const origin=eyePos();
+  let nearest=null,range=Infinity;
+  for(const e of threats){
+    const d=len(sub(e.pos,origin));
+    if(d<range){nearest=e;range=d}
+  }
+  const [x,y,z]=point(inv(basis()),sub(nearest.pos,origin),0);
+  const angle=Math.atan2(x,-z)*180/pi;
+  const side=Math.abs(angle)<18?'AHEAD':Math.abs(angle)>150?'BEHIND':angle<0?'LEFT':'RIGHT';
+  const height=y>range*.29?' HIGH':y< -range*.29?' LOW':'';
+  return (diving.length?'DIVE ':'DRONE ')+side+height+'  /  '+Math.round(range)+' M';
+}
 function instrument(){
   const main=mode==='win'?missionVictory():mode==='lose'?'HULL DISABLED':threat||(msgUntil>t?msg:levels[currentLevel].location);
   const key=main+p.hp+'|'+pulseLocks.map(e=>e.id).join(',')+'|'+!!hands.right.pad+'|'+!!hands.left.pad+'|'+weaponIndex+'|'+(enemies.find(e=>e.titan||e.ship)?.hp||0)+'|'+enemies.filter(e=>e.hp>0).length+'|'+carrierReserve+'|'+(beamLock?beamLock.id:'-')+'|'+String(active)+String(!!session)+String(comfort)+String(!!(hands.left.j||hands.right.j));
@@ -3979,7 +4020,7 @@ function instrument(){
   if(weapon.id==='pulse')$('pulseCount').textContent=pulseLocks.length+' / '+pulseLimit+' LOCKS';
   else if($('pulseCount').textContent!=='MULTI')$('pulseCount').textContent='MULTI';
   if($('status').textContent!==status)$('status').textContent=status;
-  paintCenter(contacts,main,hint);
+  paintCenter(contacts,main,swarmHint(contacts,hint));
   const height=session?eyePos()[1]-ground():altitude;
   if(isSpace())paintAux(monitors[1],'ORBITAL FLIGHT',Math.round(speed),'M/S',clamp(speed/45,0,1),mint,state+'  Y '+altitude+' M');
   else paintAux(monitors[1],'FLIGHT',session?height.toFixed(1):height,session?'M EYE AGL':'M ALT',clamp(height/100,0,1),mint,state+'  '+Math.round(speed)+' M/S');
@@ -4216,6 +4257,6 @@ document.querySelectorAll('[data-key]').forEach(b=>{b.onpointerdown=e=>{b.setPoi
 let joyId=null;function joystick(e){let r=$('pad').getBoundingClientRect(),s=r.width*.34,x=(e.clientX-r.left-r.width/2)/s,y=(e.clientY-r.top-r.height/2)/s,n=Math.max(1,Math.hypot(x,y));stick=[x/n,-y/n];$('knob').style.transform='translate('+stick[0]*s+'px,'+-stick[1]*s+'px)'}
 $('pad').onpointerdown=e=>{active=true;wake();joyId=e.pointerId;$('pad').setPointerCapture(joyId);joystick(e)};$('pad').onpointermove=e=>{if(e.pointerId===joyId)joystick(e)};$('pad').onlostpointercapture=()=>{joyId=null;stick=[0,0];$('knob').style.transform=''};
 canvas.onpointerdown=e=>{drag=[e.clientX,e.clientY];active=true;wake();canvas.setPointerCapture(e.pointerId)};canvas.onpointermove=e=>{if(drag){p.yaw-=(e.clientX-drag[0])*.005;p.pitch=clamp(p.pitch-(e.clientY-drag[1])*.004,-1.15,1.15);drag=[e.clientX,e.clientY]}};canvas.onlostpointercapture=()=>drag=null;
-campaignCleared=readCampaign();updateCampaignProgress();changeLevel(stageOrder[Math.min(campaignProgress,2)],true);setWeapon(0);
+campaignCleared=readCampaign();updateCampaignProgress();changeLevel(stageOrder[Math.min(campaignProgress,2)],true);if(!isSpace())setWeapon(0);
 requestAnimationFrame(flatFrame);
 
