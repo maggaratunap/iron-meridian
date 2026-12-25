@@ -3,10 +3,10 @@
 // The room carries one host-simulated co-op encounter or a server-scored duel.
 const ROOM_SERVER_HOST='iron-meridian-rooms.onrender.com';
 const linked={socket:null,room:'',playing:false,seat:0,kind:'',epoch:0,peer:null,untilSend:0,
-  result:'',soloLevel:'base',peerHP:100};
+  result:'',notice:'',soloLevel:'base',peerHP:100};
 const element=id=>document.getElementById(id);
 const lobby=element('roomDialog');
-const roomStatus=s=>{element('roomStatus').textContent=s};
+const roomStatus=s=>{linked.notice=s;element('roomStatus').textContent=s};
 function relay(packet){
   if(linked.socket?.readyState===WebSocket.OPEN)
     linked.socket.send(JSON.stringify({...packet,epoch:linked.epoch}));
@@ -34,6 +34,7 @@ function disconnect(note,notify=true){
     if(!isSpace())setWeapon(0);
   }
   lobbyButtons();roomStatus(note);
+  if(!restore && !linked.socket && mode==='win')scheduleCampaignReturn();
   if(notify){
     if(session)tell(note);
     else showLobby();
@@ -41,7 +42,7 @@ function disconnect(note,notify=true){
 }
 function connectRoom(packet){
   if(linked.socket)return;
-  linked.soloLevel=currentLevel;
+  clearTimeout(returnTimer);linked.soloLevel=currentLevel;
   const url=new URL('/rooms',location.href);
   url.protocol=location.protocol==='https:'?'wss:':'ws:';
   if(location.hostname==='iron-meridian-ypbf.onrender.com')url.host=ROOM_SERVER_HOST;
@@ -64,7 +65,7 @@ function guestSpawn(){
 }
 function beginRound(m){
   Object.assign(linked,{playing:true,epoch:m.epoch,peer:null,peerHP:100,untilSend:0,result:''});
-  changeLevel(m.level,true);chooser.open=false;
+  changeLevel(m.level,true);chooser.open=false;vrLobby.page='';chooser.waitForLift=true;
   if(!isSpace())setWeapon(0);
   const otherSpawn=guestSpawn();
   if(linked.seat===1)p.pos=otherSpawn;
@@ -87,7 +88,8 @@ function finishRound(m){
   }
   linked.result=linked.kind==='coop'?(win?'MISSION COMPLETE':'TEAM DISABLED'):(win?'DUEL WON':'DUEL LOST');
   $('nextMission').hidden=linked.seat!==0;
-  $('nextMission').textContent=linked.kind==='coop'&&win&&currentLevel!=='space'?'Next mission':'Rematch';
+  $('nextMission').textContent=linked.kind==='coop'&&win?nextStageLabel():'Rematch';
+  if(linked.kind==='coop' && win)scheduleCampaignReturn();
   $('progress').textContent=linked.result+' · '+linked.room;
   lastRefresh=-1;lastAlert='';
 }
