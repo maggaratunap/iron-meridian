@@ -2575,8 +2575,10 @@ function orbTilt(hand, joints) {
 // All controls share seat-space geometry with their drawn panels, in metres.
 const missionTab={x:.261,y:menu.y,z:menu.z,w:.111,h:menu.h};
 const missionPanel={x:0,y:-.041,z:-.455,w:.464,h:.348};
-const missionBoxes=[[36,151,952,121],[36,285,952,121],[36,419,952,121],
-                    [36,622,376,112],[432,622,556,112]];
+const missionBoxes=[[36,151,952,100],[36,263,952,100],[36,375,952,100],
+                    [36,622,376,112],[432,622,556,112],[36,491,952,94]];
+const exitChoice=stageOrder.length;
+let endingSession=null,exitError='';
 const chooser={open:false,index:0,hover:-1,neutral:false,waitForLift:false};
 let centerSticks=false;
 function missionContact(surface,finger){
@@ -2584,7 +2586,8 @@ function missionContact(surface,finger){
   const v=.5-(finger[1]-surface.y)/surface.h;
   if(u<0||u>1||v<0||v>1)return -1;
   if(surface===missionTab)return 0;
-  return missionBoxes.findIndex(([x,y,w,h])=>u*1024>=x&&u*1024<=x+w&&v*768>=y&&v*768<=y+h);
+  return missionBoxes.findIndex(([x,y,w,h],i)=>(!linked.room||i===3||i===4) &&
+    u*1024>=x&&u*1024<=x+w&&v*768>=y&&v*768<=y+h);
 }
 function closeMissions(launch){
   chooser.open=false;chooser.hover=-1;chooser.waitForLift=true;
@@ -2601,7 +2604,7 @@ function closeMissions(launch){
   restarting=false;lastRefresh=-1;lastAlert='';
 }
 function missionControls(){
-  if(linked.room)return false;
+  const online=!!linked.room;
   const left=hands.left.pad,right=hands.right.pad;
   const click=left?.click||right?.click;
   const surface=chooser.open?missionPanel:missionTab;
@@ -2626,7 +2629,8 @@ function missionControls(){
   chooser.hover=hover;
   if(!chooser.open){
     if(!click&&tap<0)return false;
-    chooser.open=true;chooser.index=stageOrder.indexOf(currentLevel);
+    chooser.open=true;chooser.index=online?0:stageOrder.indexOf(currentLevel);
+    exitError='';
     chooser.hover=-1;chooser.neutral=false;chooser.waitForLift=true;
     clearLocks();restarting=false;
     for(const h of Object.values(hands)){
@@ -2637,13 +2641,19 @@ function missionControls(){
   // Buttons are edge-triggered. One deflection moves one row, even at 90 Hz.
   if(click||right?.back||left?.back||tap===3){closeMissions(false);return true}
   const y=Math.abs(left?.y||0)>Math.abs(right?.y||0)?left.y:right?.y||0;
+  const count=online?2:stageOrder.length+1;
   if(Math.abs(y)<.24)chooser.neutral=true;
   else if(chooser.neutral&&Math.abs(y)>.56){
-    chooser.index=(chooser.index+Math.sign(y)+stageOrder.length)%stageOrder.length;
+    chooser.index=(chooser.index+Math.sign(y)+count)%count;
     chooser.neutral=false;
   }
-  if(tap>=0&&tap<3)chooser.index=tap;
-  else if(tap===4||right?.next||left?.next)closeMissions(true);
+  const confirm=right?.next||left?.next;
+  if(online){
+    if(tap===4 || (confirm&&chooser.index===1))exitVR();
+    else if(confirm)closeMissions(false);
+  }else if(tap===5 || ((tap===4||confirm)&&chooser.index===exitChoice))exitVR();
+  else if(tap>=0&&tap<3)chooser.index=tap;
+  else if(tap===4||confirm)closeMissions(true);
   return true;
 }
 function weaponTap(h,j){
@@ -3188,7 +3198,7 @@ function fireEnemy(e,dt){
   return true;
 }
 
-function tick(dt){
+function tick(dt,menuOpen=false){
   updateLink(dt);
   if(paused || linked.room && !linked.playing)return;
   advanceBursts(dt);
@@ -3203,11 +3213,14 @@ function tick(dt){
   }
   t+=dt;
   fireCD-=dt;for(let s of sides)meleeCD[s]-=dt;flatPunch=Math.max(0,flatPunch-dt*1.5);rollTimer=Math.max(0,rollTimer-dt);
-const before=p.pos.slice(),airborne=before[1]>ground()+.12;
-movePilot(dt);
-if(active)driveSound(dt,before,airborne);
-if(session)handMelee(dt);
-if(mode==='play')updateRifle();
+if(menuOpen)p.vel=[0,0,0];
+else{
+  const before=p.pos.slice(),airborne=before[1]>ground()+.12;
+  movePilot(dt);
+  if(active)driveSound(dt,before,airborne);
+  if(session)handMelee(dt);
+  if(mode==='play')updateRifle();
+}
 moveBolts(dt);
 if(!active||mode!=='play'||linked.playing&&(linked.kind==='vs'||linked.seat===1))return;
 let locking=false;
@@ -3997,7 +4010,8 @@ function missionArt(ctx,i,x,y){
 function paintMissions(){
   const {open,index,hover}=chooser;
   const bothPads=!!(hands.left.pad&&hands.right.pad),right=!!hands.right.pad,left=!!hands.left.pad;
-  const key=[open,index,hover,currentLevel,campaignCleared,left,right,!!hands.left.j,!!hands.right.j].join('/');
+  const online=!!linked.room;
+  const key=[open,index,hover,currentLevel,campaignCleared,online,exitError,left,right,!!hands.left.j,!!hands.right.j].join('/');
   if(key===missionPaintKey)return;
   missionPaintKey=key;
   const ctx=missionInk,panel=open?missionPanel:missionTab;
@@ -4018,21 +4032,32 @@ function paintMissions(){
     for(let i=0;i<3;i++){
       box(109,42+i*24,12,11,amber);box(134,42+i*24,93,11,amber);
     }
-    label('MISSIONS',168,152,40,white,'center');
+    label('MENU',168,152,40,white,'center');
     label(bothPads?'CLICK STICK':left||right?'TAP / CLICK STICK':'TAP TO OPEN',168,206,25,amber,'center');
+  }else if(online){
+    box(3,3,1018,762,'#071721fb','#588091',5);
+    label('COCKPIT MENU',44,90,50,white);
+    label('Return to the browser',44,263,52,white);
+    label('Your multiplayer room stays connected.',44,339,35,light);
+    label(exitError || (right||left?'Stick up / down to choose. Press '+(right?'A':'X')+' to confirm.':'Tap Back or Exit VR.'),44,536,28,amber);
+    for(let i=0;i<2;i++){
+      const [x,y,bw,bh]=missionBoxes[i+3],selected=hover===i+3 || ((right||left)&&index===i);
+      box(x,y,bw,bh,selected?'#315448':'#18323c',selected?aqua:light);
+      label(i?'EXIT VR':'BACK',x+bw/2,y+bh/2,38,white,'center');
+    }
   }else{
     box(3,3,1018,762,'#071721fb','#588091',5);
     box(36,31,62,6,aqua);
-    label('MISSIONS',36,81,49,white);
+    label('COCKPIT MENU',36,81,49,white);
     label('GAME PAUSED',980,74,26,amber,'right');
-    const instruction=right?'Stick up / down to select     A to launch     B to return':
-      left?'Stick up / down to select     X to launch     Y to return':'Tap a mission, then tap Launch or Restart';
+    const instruction=right?'Stick up / down to select     A to confirm     B to return':
+      left?'Stick up / down to select     X to confirm     Y to return':'Tap a mission to select it, or tap Exit VR';
     label(instruction,38,122,24,light);
     missionBoxes.slice(0,3).forEach(([x,y,bw,bh],i)=>{
       const pick=index===i,over=hover===i,current=stageOrder[i]===currentLevel;
       box(x,y,bw,bh,pick?'#15483f':over?'#233e47':'#112a38',over?amber:pick?aqua:'#345569',pick||over?5:2);
       if(pick)box(x,y,8,bh,aqua);
-      missionArt(ctx,i,x+18,y+13);
+      missionArt(ctx,i,x+18,y+3);
       label('0'+(1+i),x+202,y+60,30,pick?aqua:light);
       label(stageNames[i],x+274,y+60,38,white);
       const cleared=campaignCleared&(1<<i);
@@ -4040,11 +4065,14 @@ function paintMissions(){
       if(cleared)label('CLEARED',x+bw-26,y+(current?81:61),23,aqua,'right');
     });
     const restart=currentLevel===stageOrder[index];
-    label('Launching resets this fight. Completed missions stay saved.',512,582,25,light,'center');
+    const [ex,ey,ew,eh]=missionBoxes[5],exitFocused=index===exitChoice||hover===5;
+    box(ex,ey,ew,eh,exitFocused?'#315448':'#18323c',exitFocused?aqua:light);
+    label('EXIT VR',ex+24,ey+eh/2,38,white);
+    label(exitError || 'Return to browser',ex+ew-24,ey+eh/2,28,light,'right');
     for(let i=3;i<5;i++){
       const [x,y,bw,bh]=missionBoxes[i],focus=hover===i,go=i===4;
       box(x,y,bw,bh,focus?amber:go?aqua:'#1c3442',focus?amber:go?aqua:'#628899');
-      label(go?restart?'RESTART':'LAUNCH':'BACK',x+bw/2,y+bh/2,35,focus||go?'#07262c':white,'center');
+      label(go?(index===exitChoice?'EXIT VR':restart?'RESTART':'LAUNCH'):'BACK',x+bw/2,y+bh/2,35,focus||go?'#07262c':white,'center');
     }
   }
   const vertices=[];
@@ -4073,7 +4101,7 @@ function drawWeaponHUD(m){
   const displayPose=hands.left.pad&&hands.right.pad?mat(m,trans([-.060,-.074,0])):m;
   gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);
   if(!chooser.open)drawCard(weaponTex,weaponBuf,displayPose);
-  if(!linked.room)drawCard(missionTex,missionBuf,m);
+  drawCard(missionTex,missionBuf,m);
   gl.depthMask(true);gl.disable(gl.BLEND);
   gl.disableVertexAttribArray(pa);gl.disableVertexAttribArray(ua);gl.useProgram(program);
 }
@@ -4491,9 +4519,59 @@ if(!readHands(frame,dt)){
   if(handleControllers()||(mode!=='play'&&both&&!restarting))continueMission();
   restarting=both;
   tick(dt);
-}
+}else if(linked.playing)tick(dt,true);
 gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);gl.clear(gl.DEPTH_BUFFER_BIT);instrument();let worldBatch=movingWorld(),cockpitBatch=cockpit();for(let v of pose.views){let r=layer.getViewport(v);gl.viewport(r.x,r.y,r.width,r.height);render(v.projectionMatrix,mat(v.transform.inverse.matrix,seat),worldBatch,cockpitBatch,r)}}
-async function enter(){wake();if(session)return;$('enter').disabled=true;let s;try{if(!navigator.xr||!await navigator.xr.isSessionSupported('immersive-vr'))throw Error('Open this link directly in Meta Quest Browser on your headset to enter immersive VR.');s=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','hand-tracking']});await gl.makeXRCompatible();layer=new XRWebGLLayer(s,gl,{alpha:false,framebufferScaleFactor:.86});s.updateRenderState({baseLayer:layer,depthNear:.025,depthFar:900});ref=await s.requestReferenceSpace('local');ref.onreset=()=>{calibrated=false;chooser.waitForLift=true;chooser.neutral=false;release();stabilizeSeat()};session=s;stabilizeSeat();seat=null;calibrated=false;paused=false;release();$('panel').hidden=true;last=performance.now();s.addEventListener('end',()=>{session=null;chooser.open=false;chooser.hover=-1;chooser.waitForLift=false;centerSticks=false;restarting=false;headRight=[1,0,0];ref=seat=layer=null;release();paused=true;explain('VR session ended. Return to the cockpit or enter VR again.');last=performance.now()},{once:true});s.requestAnimationFrame(xrFrame)}catch(e){if(s&&s!==session)await s.end().catch(()=>{});explain(e.name==='NotSupportedError'?'Immersive VR is unavailable. Open the game over HTTPS in Quest Browser with controllers or hand tracking enabled.':e.message)}finally{$('enter').disabled=false}}
+async function exitVR(){
+  const current=session;
+  if(!current || endingSession===current)return;
+  endingSession=current;
+  try{
+    await current.end();
+  }catch{
+    if(session===current){
+      endingSession=null;
+      exitError='Exit failed. Try again.';
+      tell(exitError);
+    }
+  }
+}
+
+function finishVR(current){
+  if(session!==current)return;
+  const resume=endingSession===current || !!linked.room;
+  session=endingSession=null;exitError='';
+  chooser.open=false;chooser.hover=-1;chooser.waitForLift=false;
+  centerSticks=false;restarting=false;calibrated=false;headRight=[1,0,0];
+  ref=seat=layer=null;release();
+  $('enter').textContent='Enter VR';
+  paused=!resume;
+  if(resume)$('panel').hidden=true;
+  else explain('VR session ended. Return to the cockpit or enter VR again.');
+  last=performance.now();
+}
+
+async function enter(){
+  if(session){await exitVR();return}
+  wake();$('enter').disabled=true;
+  let current;
+  try{
+    if(!navigator.xr||!await navigator.xr.isSessionSupported('immersive-vr'))
+      throw Error('Open this link directly in Meta Quest Browser on your headset to enter immersive VR.');
+    current=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','hand-tracking']});
+    await gl.makeXRCompatible();
+    layer=new XRWebGLLayer(current,gl,{alpha:false,framebufferScaleFactor:.86});
+    current.updateRenderState({baseLayer:layer,depthNear:.025,depthFar:900});
+    ref=await current.requestReferenceSpace('local');
+    ref.onreset=()=>{calibrated=false;chooser.waitForLift=true;chooser.neutral=false;release();stabilizeSeat()};
+    session=current;stabilizeSeat();seat=null;calibrated=false;paused=false;release();
+    $('panel').hidden=true;$('enter').textContent='Exit VR';last=performance.now();
+    current.addEventListener('end',()=>finishVR(current),{once:true});
+    current.requestAnimationFrame(xrFrame);
+  }catch(e){
+    if(current&&current!==session)await current.end().catch(()=>{});
+    explain(e.name==='NotSupportedError'?'Immersive VR is unavailable. Open the game over HTTPS in Quest Browser with controllers or hand tracking enabled.':e.message);
+  }finally{$('enter').disabled=false}
+}
 $('level').onfocus=()=>release();
 $('level').onchange=()=>{changeLevel($('level').value);$('level').blur()};
 $('enter').onclick=enter;$('help').onclick=()=>{paused=true;release();explain('')};$('close').onclick=()=>{paused=false;$('panel').hidden=true;wake()};
