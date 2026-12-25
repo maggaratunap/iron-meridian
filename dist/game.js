@@ -1749,7 +1749,16 @@ function buildBase(){
 }
 const stageOrder=['base','city','space'];
 const stageNames=['Cinder Basin','City','Jovian Intercept'];
-let campaignProgress=0,campaignCleared=0;
+let campaignProgress=0,campaignCleared=0,returnTimer=null;
+function nextStage(){return stageOrder[(stageOrder.indexOf(currentLevel)+1)%stageOrder.length]}
+function nextStageLabel(){return 'Next mission · '+stageNames[stageOrder.indexOf(nextStage())]+' →'}
+function scheduleCampaignReturn(){
+  clearTimeout(returnTimer);
+  if(!isSpace() || mode!=='win' || (linked.socket && (!linked.playing || linked.kind!=='coop' || linked.seat!==0)))return;
+  returnTimer=setTimeout(()=>{
+    if(isSpace() && mode==='win')continueMission();
+  },5000);
+}
 // A clear bit for each mission permits freely playing maps out of order
 // without falsely crediting earlier missions. Migrate old sequential saves.
 function readCampaign(){
@@ -1779,7 +1788,7 @@ function syncCampaign(){
   $('progress').textContent=campaignProgress===3?'CAMPAIGN COMPLETE':'CAMPAIGN '+(stage+1)+' / 3';
   $('lift').textContent=isSpace()?'Thrust up':'Jump / lift';$('hover').textContent=isSpace()?'Thrust down':'Hover';
   $('nextMission').hidden=mode==='play';
-  $('nextMission').textContent=mode==='win'&&stage<2?'Next mission · '+stageNames[stage+1]+' →':mode==='win'?(campaignCleared===7?'Campaign complete · Replay':'Replay mission'):'Retry mission';
+  $('nextMission').textContent=mode==='win'?nextStageLabel():'Retry mission';
 }
 function changeLevel(name,internal=false){
   if((session&&!internal)||!stageOrder.includes(name)){$('level').value=currentLevel;return false;}
@@ -1815,19 +1824,18 @@ function completeMission(){
   }
   if(mode!=='play')return;
   recordMissionClear();
-  mode='win';clearLocks();missiles=[];bolts=[];threat='';tell(missionVictory());syncCampaign();
+  mode='win';clearLocks();missiles=[];bolts=[];threat='';tell(missionVictory());syncCampaign();scheduleCampaignReturn();
 }
 function continueMission(){
   if(linked.room){
     if(mode!=='play' && linked.seat===0) {
-      const next=stageOrder[stageOrder.indexOf(currentLevel)+1];
-      relay({type:'replay',level:linked.kind==='coop' && mode==='win' && next ? next : currentLevel});
+      clearTimeout(returnTimer);
+      relay({type:'replay',level:linked.kind==='coop' && mode==='win'?nextStage():currentLevel});
     }
     return;
   }
   if(mode==='play')return;
-  const i=stageOrder.indexOf(currentLevel);
-  if(mode==='win'&&i<2){changeLevel(stageOrder[i+1],true);}
+  if(mode==='win'){chooser.open=false;changeLevel(nextStage(),true);}
   else {reset();if(isSpace())setWeapon(1);syncCampaign();}
 }
 
@@ -2304,6 +2312,7 @@ function freshHand(){return {held:false,turnLatched:false,j:null,pad:null,disp:[
 let hands={left:freshHand(),right:freshHand()};
 function release(){clearLocks();hands={left:freshHand(),right:freshHand()};keys={};stick=[0,0];drag=null;$('knob').style.transform=''}
 function reset(){
+  clearTimeout(returnTimer);returnTimer=null;
   particles.length=0;burstBatch=null;strideDistance=jetTime=0;
   p={pos:levels[currentLevel].spawn.slice(),vel:[0,0,0],yaw:0,pitch:0,bank:0,hp:100};// Keep all candidate spawn positions reserved during debris generation.
   const contacts=levels[currentLevel].contacts;
@@ -2576,16 +2585,123 @@ function orbTilt(hand, joints) {
 const missionTab={x:.261,y:menu.y,z:menu.z,w:.111,h:menu.h};
 const missionPanel={x:0,y:-.041,z:-.455,w:.464,h:.348};
 const missionBoxes=[[36,151,952,100],[36,263,952,100],[36,375,952,100],
-                    [36,622,376,112],[432,622,556,112],[36,491,952,94]];
-const exitChoice=stageOrder.length;
+                    [36,622,376,112],[432,622,556,112],[520,491,468,94],[36,491,468,94]];
+const roomsChoice=stageOrder.length,exitChoice=roomsChoice+1;
 let endingSession=null,exitError='';
 const chooser={open:false,index:0,hover:-1,neutral:false,waitForLift:false};
 let centerSticks=false;
+// The same rectangles drive drawing, controller navigation and fingertip hit tests.
+const vrLobby={page:'',focus:0,kind:'coop',map:'base',code:''};
+function lobbyRow(y,h,labels,ids){
+  const gap=12,w=(952-gap*(labels.length-1))/labels.length;
+  return labels.map((label,i)=>({label,id:ids?ids[i]:label,x:36+i*(w+gap),y,w,h}));
+}
+const lobbyLayouts={
+  setup:[
+    ...lobbyRow(185,96,['Co-op','Versus'],['coop','vs']),
+    ...lobbyRow(342,96,stageNames,stageOrder),
+    ...lobbyRow(515,93,['Create room','Join by code'],['create','keyboard']),
+    ...lobbyRow(638,88,['Back'],['back'])
+  ],
+  code:[
+    ...['ABCDEFGH','JKLMNPQR','STUVWXYZ','23456789'].flatMap((row,i)=>lobbyRow(205+i*93,80,[...row])),
+    ...lobbyRow(626,98,['Back','Delete','Join room'],['back','delete','join'])
+  ],
+  connected:lobbyRow(615,102,['Back','Leave room','Exit VR'],['back','leave','exit']),
+  pending:lobbyRow(615,102,['Back','Cancel connection','Exit VR'],['back','leave','exit'])
+};
+function lobbyKeys(){
+  if(linked.socket)return linked.room?lobbyLayouts.connected:lobbyLayouts.pending;
+  return lobbyLayouts[vrLobby.page]||lobbyLayouts.setup;
+}
+function openVRLobby(page){
+  vrLobby.page=page;vrLobby.focus=0;
+  chooser.hover=-1;chooser.neutral=false;chooser.waitForLift=true;
+}
+function lobbyBack(){
+  if(!linked.socket && vrLobby.page==='code')openVRLobby('setup');
+  else if(!linked.socket){
+    vrLobby.page='';chooser.index=roomsChoice;chooser.hover=-1;chooser.waitForLift=true;chooser.neutral=false;
+  }else closeMissions(false);
+}
+function activateLobbyKey(id){
+  if(id==='back'){lobbyBack();return}
+  if(id==='exit'){exitVR();return}
+  if(id==='leave'){
+    disconnect('You left the room.',false);openVRLobby('setup');return;
+  }
+  if(linked.socket)return;
+  if(id==='coop'||id==='vs')vrLobby.kind=id;
+  else if(stageOrder.includes(id))vrLobby.map=id;
+  else if(id==='keyboard'){roomStatus('');openVRLobby('code')}
+  else if(id==='create')connectRoom({type:'create',kind:vrLobby.kind,level:vrLobby.map});
+  else if(id==='delete')vrLobby.code=vrLobby.code.slice(0,-1);
+  else if(id==='join'){
+    if(vrLobby.code.length===6)connectRoom({type:'join',code:vrLobby.code});
+    else roomStatus('Enter all six characters.');
+  }else if(id.length===1 && vrLobby.code.length<6){
+    vrLobby.code+=id;roomStatus('');
+  }
+  if(linked.socket){vrLobby.focus=0;chooser.hover=-1;chooser.waitForLift=true}
+}
+function controlVRLobby(left,right,click,tap){
+  if(click||left?.back||right?.back){lobbyBack();return}
+  const keys=lobbyKeys();
+  vrLobby.focus=Math.min(vrLobby.focus,keys.length-1);
+  const sticks=[left,right].filter(Boolean);
+  const pad=sticks.sort((a,b)=>Math.hypot(b.x,b.y)-Math.hypot(a.x,a.y))[0];
+  const dx=pad?.x||0,dy=pad?.y||0;
+  if(Math.max(Math.abs(dx),Math.abs(dy))<.24)chooser.neutral=true;
+  else if(chooser.neutral && Math.max(Math.abs(dx),Math.abs(dy))>.56){
+    const item=keys[vrLobby.focus],row=keys.filter(k=>k.y===item.y);
+    let next;
+    if(Math.abs(dx)>Math.abs(dy)){
+      next=row[(row.indexOf(item)+Math.sign(dx)+row.length)%row.length];
+    }else{
+      const rows=[...new Set(keys.map(k=>k.y))];
+      const y=rows[(rows.indexOf(item.y)+Math.sign(dy)+rows.length)%rows.length];
+      const center=item.x+item.w/2;
+      next=keys.filter(k=>k.y===y).reduce((a,b)=>Math.abs(a.x+a.w/2-center)<=Math.abs(b.x+b.w/2-center)?a:b);
+    }
+    vrLobby.focus=keys.indexOf(next);chooser.neutral=false;
+  }
+  if(tap>=0 || left?.next || right?.next){
+    const key=keys[tap>=0?tap:vrLobby.focus];
+    if(key)activateLobbyKey(key.id);
+  }
+}
+function paintVRLobby(box,label,hover,controller){
+  const white='#edf8ff',aqua='#86f5d3',light='#abc8d8',amber='#ffcb83';
+  box(3,3,1018,762,'#071721fb','#588091',5);
+  label('MULTIPLAYER',36,62,47,white);
+  label(controller?'Stick to move · A / X to select':'Tap with your index finger',988,62,24,light,'right');
+  if(linked.socket){
+    label(linked.room?'ROOM CODE':'Connecting…',512,225,37,light,'center');
+    if(linked.room)label(linked.room,512,335,96,aqua,'center');
+    label(linked.playing?'Both pilots connected.':linked.room?'Share this code with the second pilot.':'Opening the room server.',512,442,32,white,'center');
+    if(exitError)label(exitError,512,540,28,amber,'center');
+  }else if(vrLobby.page==='code'){
+    label(vrLobby.code.padEnd(6,'_').split('').join(' '),512,142,52,aqua,'center');
+    if(linked.notice)label(linked.notice,512,590,24,amber,'center');
+  }else{
+    label('Mode',36,149,30,light);label('Mission',36,310,30,light);
+    if(linked.notice)label(linked.notice,36,476,24,amber);
+  }
+  const keys=lobbyKeys();
+  for(let i=0;i<keys.length;i++){
+    const k=keys[i],focus=hover===i || (controller&&i===Math.min(vrLobby.focus,keys.length-1));
+    const selected=k.id===vrLobby.kind||k.id===vrLobby.map;
+    box(k.x,k.y,k.w,k.h,selected?'#155145':'#193442',focus?amber:selected?aqua:'#477184',focus?6:3);
+    label(k.label,k.x+k.w/2,k.y+k.h/2,k.id.length===1?40:32,focus?amber:white,'center');
+  }
+}
+
 function missionContact(surface,finger){
   const u=(finger[0]-surface.x)/surface.w+.5;
   const v=.5-(finger[1]-surface.y)/surface.h;
   if(u<0||u>1||v<0||v>1)return -1;
   if(surface===missionTab)return 0;
+  if(vrLobby.page)return lobbyKeys().findIndex(k=>u*1024>=k.x && u*1024<=k.x+k.w && v*768>=k.y && v*768<=k.y+k.h);
   return missionBoxes.findIndex(([x,y,w,h],i)=>(!linked.room||i===3||i===4) &&
     u*1024>=x&&u*1024<=x+w&&v*768>=y&&v*768<=y+h);
 }
@@ -2600,11 +2716,10 @@ function closeMissions(launch){
   // Discard held buttons and let the pilot retract the finger that hit Launch.
   for(const h of Object.values(hands)){h.resetPinch=true;h.menuUntil=t+.32;h.menuLatch=true}
   for(const s of touching)hands[s].retractMenu=true;
-  centerSticks=true;
+  vrLobby.page='';centerSticks=true;
   restarting=false;lastRefresh=-1;lastAlert='';
 }
 function missionControls(){
-  const online=!!linked.room;
   const left=hands.left.pad,right=hands.right.pad;
   const click=left?.click||right?.click;
   const surface=chooser.open?missionPanel:missionTab;
@@ -2629,7 +2744,9 @@ function missionControls(){
   chooser.hover=hover;
   if(!chooser.open){
     if(!click&&tap<0)return false;
-    chooser.open=true;chooser.index=online?0:stageOrder.indexOf(currentLevel);
+    chooser.open=true;chooser.index=stageOrder.indexOf(currentLevel);
+    vrLobby.page='';
+    if(linked.socket)openVRLobby('setup');
     exitError='';
     chooser.hover=-1;chooser.neutral=false;chooser.waitForLift=true;
     clearLocks();restarting=false;
@@ -2638,19 +2755,19 @@ function missionControls(){
     }
     return true;
   }
+  if(vrLobby.page){controlVRLobby(left,right,click,tap);return true}
   // Buttons are edge-triggered. One deflection moves one row, even at 90 Hz.
   if(click||right?.back||left?.back||tap===3){closeMissions(false);return true}
   const y=Math.abs(left?.y||0)>Math.abs(right?.y||0)?left.y:right?.y||0;
-  const count=online?2:stageOrder.length+1;
+  const count=stageOrder.length+2;
   if(Math.abs(y)<.24)chooser.neutral=true;
   else if(chooser.neutral&&Math.abs(y)>.56){
     chooser.index=(chooser.index+Math.sign(y)+count)%count;
     chooser.neutral=false;
   }
   const confirm=right?.next||left?.next;
-  if(online){
-    if(tap===4 || (confirm&&chooser.index===1))exitVR();
-    else if(confirm)closeMissions(false);
+  if(tap===6 || ((tap===4||confirm)&&chooser.index===roomsChoice)){
+    vrLobby.map=currentLevel;vrLobby.code='';roomStatus('');openVRLobby('setup');
   }else if(tap===5 || ((tap===4||confirm)&&chooser.index===exitChoice))exitVR();
   else if(tap>=0&&tap<3)chooser.index=tap;
   else if(tap===4||confirm)closeMissions(true);
@@ -4010,8 +4127,8 @@ function missionArt(ctx,i,x,y){
 function paintMissions(){
   const {open,index,hover}=chooser;
   const bothPads=!!(hands.left.pad&&hands.right.pad),right=!!hands.right.pad,left=!!hands.left.pad;
-  const online=!!linked.room;
-  const key=[open,index,hover,currentLevel,campaignCleared,online,exitError,left,right,!!hands.left.j,!!hands.right.j].join('/');
+  const roomPaint=vrLobby.page?[vrLobby.page,vrLobby.focus,vrLobby.kind,vrLobby.map,vrLobby.code,linked.room,!!linked.socket,linked.playing,linked.notice].join('|'):'';
+  const key=[open,index,hover,currentLevel,campaignCleared,roomPaint,exitError,left,right,!!hands.left.j,!!hands.right.j].join('/');
   if(key===missionPaintKey)return;
   missionPaintKey=key;
   const ctx=missionInk,panel=open?missionPanel:missionTab;
@@ -4034,24 +4151,15 @@ function paintMissions(){
     }
     label('MENU',168,152,40,white,'center');
     label(bothPads?'CLICK STICK':left||right?'TAP / CLICK STICK':'TAP TO OPEN',168,206,25,amber,'center');
-  }else if(online){
-    box(3,3,1018,762,'#071721fb','#588091',5);
-    label('COCKPIT MENU',44,90,50,white);
-    label('Return to the browser',44,263,52,white);
-    label('Your multiplayer room stays connected.',44,339,35,light);
-    label(exitError || (right||left?'Stick up / down to choose. Press '+(right?'A':'X')+' to confirm.':'Tap Back or Exit VR.'),44,536,28,amber);
-    for(let i=0;i<2;i++){
-      const [x,y,bw,bh]=missionBoxes[i+3],selected=hover===i+3 || ((right||left)&&index===i);
-      box(x,y,bw,bh,selected?'#315448':'#18323c',selected?aqua:light);
-      label(i?'EXIT VR':'BACK',x+bw/2,y+bh/2,38,white,'center');
-    }
+  }else if(vrLobby.page){
+    paintVRLobby(box,label,hover,right||left);
   }else{
     box(3,3,1018,762,'#071721fb','#588091',5);
     box(36,31,62,6,aqua);
     label('COCKPIT MENU',36,81,49,white);
     label('GAME PAUSED',980,74,26,amber,'right');
     const instruction=right?'Stick up / down to select     A to confirm     B to return':
-      left?'Stick up / down to select     X to confirm     Y to return':'Tap a mission to select it, or tap Exit VR';
+      left?'Stick up / down to select     X to confirm     Y to return':'Tap a mission, Multiplayer or Exit VR';
     label(instruction,38,122,24,light);
     missionBoxes.slice(0,3).forEach(([x,y,bw,bh],i)=>{
       const pick=index===i,over=hover===i,current=stageOrder[i]===currentLevel;
@@ -4067,12 +4175,14 @@ function paintMissions(){
     const restart=currentLevel===stageOrder[index];
     const [ex,ey,ew,eh]=missionBoxes[5],exitFocused=index===exitChoice||hover===5;
     box(ex,ey,ew,eh,exitFocused?'#315448':'#18323c',exitFocused?aqua:light);
-    label('EXIT VR',ex+24,ey+eh/2,38,white);
-    label(exitError || 'Return to browser',ex+ew-24,ey+eh/2,28,light,'right');
+    label(exitError || 'EXIT VR',ex+ew/2,ey+eh/2,38,white,'center');
+    const [rx,ry,rw,rh]=missionBoxes[6],roomFocused=index===roomsChoice||hover===6;
+    box(rx,ry,rw,rh,roomFocused?'#315448':'#18323c',roomFocused?aqua:light);
+    label('MULTIPLAYER',rx+rw/2,ry+rh/2,38,white,'center');
     for(let i=3;i<5;i++){
       const [x,y,bw,bh]=missionBoxes[i],focus=hover===i,go=i===4;
       box(x,y,bw,bh,focus?amber:go?aqua:'#1c3442',focus?amber:go?aqua:'#628899');
-      label(go?(index===exitChoice?'EXIT VR':restart?'RESTART':'LAUNCH'):'BACK',x+bw/2,y+bh/2,35,focus||go?'#07262c':white,'center');
+      label(go?(index===exitChoice?'EXIT VR':index===roomsChoice?'MULTIPLAYER':restart?'RESTART':'LAUNCH'):'BACK',x+bw/2,y+bh/2,35,focus||go?'#07262c':white,'center');
     }
   }
   const vertices=[];
@@ -4283,8 +4393,8 @@ function instrument(){
   if(key===lastAlert && t>=lastRefresh && (!active || t-lastRefresh<.10))return;
   lastRefresh=t;lastAlert=key;
   const contacts=enemies.filter(e=>e.hp>0);
-  const hint=hands.right.pad?(mode!=='play'?(mode==='win'&&currentLevel!=='space'?'A / NEXT MISSION':'A / REDEPLOY'):'A B / WEAPON    R TRIGGER / ATTACK'):
-    mode!=='play'?(mode==='win'&&currentLevel!=='space'?(session?'PINCH BOTH ORBS FOR NEXT MISSION':'ENTER / NEXT MISSION'):(session?'PINCH BOTH ORBS TO REDEPLOY':'PRESS ENTER TO REDEPLOY')):
+  const hint=hands.right.pad?(mode!=='play'?(mode==='win'?'A / NEXT MISSION':'A / REDEPLOY'):'A B / WEAPON    R TRIGGER / ATTACK'):
+    mode!=='play'?(mode==='win'?(session?'PINCH BOTH ORBS FOR NEXT MISSION':'ENTER / NEXT MISSION'):(session?'PINCH BOTH ORBS TO REDEPLOY':'PRESS ENTER TO REDEPLOY')):
     session?(hands.left.j||hands.right.j?(comfort?'L / DRIVE    R / SNAP TURN + LIFT':'L / DRIVE      R / STEER + LIFT'):'USE CONTROLLERS OR PINCH ORBS'):levels[currentLevel].mission;
   const altitude=Math.round(p.pos[1]),speed=len(p.vel);
   const weapon=selectedWeapon(),charge=clamp(1-fireCD/weapon.cd,0,1);
@@ -4296,7 +4406,8 @@ function instrument(){
   else if($('pulseCount').textContent!=='MULTI')$('pulseCount').textContent='MULTI';
   if($('status').textContent!==status)$('status').textContent=status;
   const onlineHint=linked.playing?(mode==='play'?(linked.kind==='coop'?'CO-OP / TEAM ARMOR':'DUEL / RIVAL '+(linked.peer?.hp??100)+'%'):(linked.seat===1?'WAITING FOR HOST':session?'A OR BOTH PINCHES / CONTINUE':'ENTER / CONTINUE')):null;
-  paintCenter(contacts,main,onlineHint || swarmHint(contacts,hint));
+  const returning=mode==='win' && isSpace() && (!linked.room || linked.kind==='coop');
+  paintCenter(contacts,main,returning?'RETURNING TO CINDER BASIN':onlineHint || swarmHint(contacts,hint));
   const height=session?eyePos()[1]-ground():altitude;
   if(isSpace())paintAux(monitors[1],'ORBITAL FLIGHT',Math.round(speed),'M/S',clamp(speed/45,0,1),mint,state+'  Y '+altitude+' M');
   else paintAux(monitors[1],'FLIGHT',session?height.toFixed(1):height,session?'M EYE AGL':'M ALT',clamp(height/100,0,1),mint,state+'  '+Math.round(speed)+' M/S');
@@ -4585,7 +4696,7 @@ document.querySelectorAll('[data-key]').forEach(b=>{b.onpointerdown=e=>{b.setPoi
 let joyId=null;function joystick(e){let r=$('pad').getBoundingClientRect(),s=r.width*.34,x=(e.clientX-r.left-r.width/2)/s,y=(e.clientY-r.top-r.height/2)/s,n=Math.max(1,Math.hypot(x,y));stick=[x/n,-y/n];$('knob').style.transform='translate('+stick[0]*s+'px,'+-stick[1]*s+'px)'}
 $('pad').onpointerdown=e=>{active=true;wake();joyId=e.pointerId;$('pad').setPointerCapture(joyId);joystick(e)};$('pad').onpointermove=e=>{if(e.pointerId===joyId)joystick(e)};$('pad').onlostpointercapture=()=>{joyId=null;stick=[0,0];$('knob').style.transform=''};
 canvas.onpointerdown=e=>{drag=[e.clientX,e.clientY];active=true;wake();canvas.setPointerCapture(e.pointerId)};canvas.onpointermove=e=>{if(drag){p.yaw-=(e.clientX-drag[0])*.005;p.pitch=clamp(p.pitch-(e.clientY-drag[1])*.004,-1.15,1.15);drag=[e.clientX,e.clientY]}};canvas.onlostpointercapture=()=>drag=null;
-campaignCleared=readCampaign();updateCampaignProgress();changeLevel(stageOrder[Math.min(campaignProgress,2)],true);if(!isSpace())setWeapon(0);
+campaignCleared=readCampaign();updateCampaignProgress();changeLevel(stageOrder[campaignProgress%stageOrder.length],true);if(!isSpace())setWeapon(0);
 bindLobby();
 requestAnimationFrame(flatFrame);
 
